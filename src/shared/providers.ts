@@ -17,7 +17,7 @@ export const PROVIDERS: ProviderDefinition[] = [
     label: '豆包',
     enabled: true,
     homeUrl: 'https://www.doubao.com/chat',
-    urlPatterns: ['https://www.doubao.com/chat*'],
+    urlPatterns: ['https://www.doubao.com/chat*', 'https://www.doubao.com/*'],
     colorClass: 'provider-doubao',
     capabilities: { text: true, images: true, attachments: true, cancel: true }
   },

@@ -1,15 +1,17 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { PROVIDERS, providerById } from '../shared/providers';
-import { BUILTIN_EXPERT_PRESETS, DEFAULT_STATE, STORAGE_KEY, createConversationSession, loadState } from '../shared/storage';
+import { BUILTIN_EXPERT_PRESETS, DEFAULT_STATE, STORAGE_KEY, createConversationSession, loadState, normalizeLoadedState } from '../shared/storage';
 import { buildExpertPresetTransferFile, mergeExpertPresets, parseExpertPresetTransferFile, replaceExpertPresets } from './expert-transfer';
 import { CLOUD_CONFIG_STORAGE_KEY, CLOUD_SECRET_SESSION_KEY, uploadExpertPresetsJson, downloadExpertPresetsJson, parseQiniuEndpoint } from './qiniu-presets';
 import type { QiniuCloudConfig } from './qiniu-presets';
+import { debateRoleLabel, resolveDebateRole } from '../background/orchestrator';
 import { humanVisibleEvents } from '../game/werewolf/context';
 import { ROLE_LABELS } from '../game/werewolf/rules';
 import type { WerewolfActionType, WerewolfGameSession, WerewolfPendingHumanAction, WerewolfSetupSettings } from '../game/werewolf/types';
 import { clocktowerRoleById, TROUBLE_BREWING_ROLES } from '../game/clocktower/scripts';
 import { clocktowerPhaseGuide } from '../game/clocktower/phase-guide';
+import { clocktowerViewerEvents } from '../game/clocktower/context';
 import { publiclyAlive } from '../game/clocktower/core';
 import type {
   ClocktowerActionType,
@@ -18,17 +20,34 @@ import type {
   ClocktowerRoleId,
   ClocktowerSetupSettings
 } from '../game/clocktower/types';
+import type { UndercoverActionType, UndercoverGameSession, UndercoverSetupSettings } from '../game/undercover/types';
+import { BUILTIN_SOUP_PUZZLES } from '../game/soup/puzzles';
+import type { SoupGameSession, SoupSetupSettings } from '../game/soup/types';
+import type { LeaderboardGameFilter } from '../shared/leaderboard';
+import { renderLeaderboardView } from './leaderboard-view';
+import {
+  renderSoupGameView,
+  renderUndercoverGameView,
+  soupGameToMarkdown,
+  soupStatusLabel,
+  undercoverGameToMarkdown,
+  undercoverStatusLabel
+} from './extra-games-view';
 import type {
   AttachmentPayload,
   ChatMessage,
+  CheckpointMode,
   ComposerPayload,
   ConversationMode,
   ConversationSession,
+  DebateRole,
   ExpertAssignmentSnapshot,
   ExpertPreset,
+  GameSubMode,
   Mode,
   PersistedState,
   ProviderId,
+  RoundtableStyle,
   SequentialMode
 } from '../shared/types';
 
@@ -56,6 +75,8 @@ let draftAttachments: AttachmentPayload[] = [];
 const liveStreamText = new Map<string, string>();
 let editingExpertId: string | null = null;
 let clocktowerSelectedTargets: number[] = [];
+let leaderboardFilter: LeaderboardGameFilter = 'all';
+let forceNextScrollBottom = true;
 
 type ProviderAvailabilityState = 'unknown' | 'ready' | 'error';
 interface ProviderAvailability {
@@ -65,14 +86,50 @@ interface ProviderAvailability {
 }
 const providerAvailability = new Map<ProviderId, ProviderAvailability>();
 
+function isNearBottom(): boolean {
+  if (messagesEl.scrollHeight <= messagesEl.clientHeight + 20) return true;
+  return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 110;
+}
+
+function maybeScrollBottom(wasNearBottom: boolean): void {
+  const shouldScroll = forceNextScrollBottom || wasNearBottom;
+  forceNextScrollBottom = false;
+  if (shouldScroll) {
+    requestAnimationFrame(() => { messagesEl.scrollTop = messagesEl.scrollHeight; });
+  }
+}
+
 async function saveState(nextState: PersistedState): Promise<void> {
   const baseline = uiBaseline;
   const changed = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b);
   const settings: Partial<PersistedState['settings']> = {};
-  for (const key of ['replyAccelerationMode', 'qaProviders', 'qaPresetByProvider', 'roundtableProviders', 'werewolfProviders', 'clocktowerProviders', 'expertPresetByProvider'] as const) {
+  for (const key of [
+    'replyAccelerationMode',
+    'spectatorGodView',
+    'qaProviders',
+    'qaPresetByProvider',
+    'roundtableProviders',
+    'werewolfProviders',
+    'clocktowerProviders',
+    'undercoverProviders',
+    'soupHostProvider',
+    'soupProviders',
+    'expertPresetByProvider'
+  ] as const) {
     if (changed(nextState.settings[key], baseline.settings[key])) Object.assign(settings, { [key]: nextState.settings[key] });
   }
-  const sessions = nextState.conversations.flatMap<{ id: string; created?: ConversationSession; addedMessages?: ChatMessage[]; rounds?: number; qaPresetAssignments?: ConversationSession['qaPresetAssignments']; expertAssignments?: ConversationSession['expertAssignments']; title?: string }>((session) => {
+  const sessions = nextState.conversations.flatMap<{
+    id: string;
+    created?: ConversationSession;
+    addedMessages?: ChatMessage[];
+    rounds?: number;
+    roundtableStyle?: RoundtableStyle;
+    debateRoles?: ConversationSession['debateRoles'];
+    checkpointMode?: CheckpointMode;
+    qaPresetAssignments?: ConversationSession['qaPresetAssignments'];
+    expertAssignments?: ConversationSession['expertAssignments'];
+    title?: string;
+  }>((session) => {
     const previous = baseline.conversations.find((item) => item.id === session.id);
     if (!previous) return [{ id: session.id, created: structuredClone(session) }];
     const addedMessages = session.messages.filter((message) => message.role === 'user' && !previous.messages.some((item) => item.id === message.id));
@@ -80,6 +137,9 @@ async function saveState(nextState: PersistedState): Promise<void> {
       id: session.id,
       addedMessages,
       ...(session.rounds !== previous.rounds ? { rounds: session.rounds } : {}),
+      ...(session.roundtableStyle !== previous.roundtableStyle ? { roundtableStyle: session.roundtableStyle } : {}),
+      ...(changed(session.debateRoles, previous.debateRoles) ? { debateRoles: session.debateRoles } : {}),
+      ...(session.checkpointMode !== previous.checkpointMode ? { checkpointMode: session.checkpointMode } : {}),
       ...(session.title !== previous.title ? { title: session.title } : {}),
       ...(changed(session.expertAssignments, previous.expertAssignments) ? { expertAssignments: session.expertAssignments } : {}),
       ...(changed(session.qaPresetAssignments, previous.qaPresetAssignments) ? { qaPresetAssignments: session.qaPresetAssignments } : {})
@@ -88,6 +148,7 @@ async function saveState(nextState: PersistedState): Promise<void> {
   });
   const patch = {
     ...(nextState.activeMode !== baseline.activeMode ? { activeMode: nextState.activeMode } : {}),
+    ...(nextState.lastGameMode !== baseline.lastGameMode ? { lastGameMode: nextState.lastGameMode } : {}),
     ...(changed(nextState.activeConversationIds, baseline.activeConversationIds) ? { activeConversationIds: nextState.activeConversationIds } : {}),
     ...(Object.keys(settings).length ? { settings } : {}),
     ...(changed(nextState.expertPresets, baseline.expertPresets) ? { expertPresets: nextState.expertPresets } : {}),
@@ -107,8 +168,12 @@ function isSequentialMode(mode: Mode): mode is SequentialMode {
   return mode === 'roundtable' || mode === 'expert';
 }
 
+function isGameSubMode(mode: Mode): mode is GameSubMode {
+  return mode === 'werewolf' || mode === 'clocktower' || mode === 'undercover' || mode === 'soup' || mode === 'leaderboard';
+}
+
 function isConversationMode(mode: Mode): mode is ConversationMode {
-  return mode !== 'werewolf' && mode !== 'clocktower';
+  return mode === 'qa' || mode === 'roundtable' || mode === 'expert';
 }
 
 function isActiveConversation(session: ConversationSession): boolean {
@@ -116,12 +181,21 @@ function isActiveConversation(session: ConversationSession): boolean {
 }
 
 function modeLabel(mode: Mode): string {
-  return mode === 'qa' ? 'AI 对话' : mode === 'roundtable' ? 'AI 圆桌' : mode === 'expert' ? '专家团' : mode === 'werewolf' ? '狼人杀' : '迷雾议会';
+  const map: Record<Mode, string> = {
+    qa: 'AI 对话',
+    roundtable: 'AI 圆桌',
+    expert: '专家团',
+    werewolf: '狼人杀',
+    clocktower: '迷雾议会',
+    undercover: '谁是卧底',
+    soup: 'AI 海龟汤',
+    leaderboard: '战绩榜'
+  };
+  return map[mode] ?? mode;
 }
 
 function providersForMode(mode: ConversationMode): ProviderId[] {
-  if (mode === 'qa') return state.settings.qaProviders;
-  return state.settings.roundtableProviders;
+  return mode === 'qa' ? state.settings.qaProviders : state.settings.roundtableProviders;
 }
 
 function sessionById(sessionId: string): ConversationSession | undefined {
@@ -175,6 +249,14 @@ function activeClocktowerGame(): ClocktowerGameSession | undefined {
   return state.activeClocktowerGameId ? state.clocktowerGames.find((game) => game.id === state.activeClocktowerGameId) : undefined;
 }
 
+function activeUndercoverGame(): UndercoverGameSession | undefined {
+  return state.activeUndercoverGameId ? state.undercoverGames.find((game) => game.id === state.activeUndercoverGameId) : undefined;
+}
+
+function activeSoupGame(): SoupGameSession | undefined {
+  return state.activeSoupGameId ? state.soupGames.find((game) => game.id === state.activeSoupGameId) : undefined;
+}
+
 function deriveTitle(payload: ComposerPayload): string {
   const text = payload.text.replace(/\s+/g, ' ').trim();
   if (text) return text.length > 30 ? `${text.slice(0, 30)}…` : text;
@@ -198,6 +280,11 @@ function providerDisplayLabel(session: ConversationSession, provider?: ProviderI
   if (session.mode === 'expert') {
     const expert = session.expertAssignments?.[provider];
     if (expert?.name) return `${providerLabel(provider)} · ${expert.name}`;
+  }
+  if (session.mode === 'roundtable' && session.roundtableStyle === 'debate') {
+    const roster = session.execution?.providers ?? state.settings.roundtableProviders;
+    const role = resolveDebateRole(session, provider, roster);
+    return `${providerLabel(provider)} · ${debateRoleLabel(role)}`;
   }
   return providerLabel(provider);
 }
@@ -243,6 +330,22 @@ function createReplyActions(text: string): HTMLElement {
   });
   actions.append(copy);
   return actions;
+}
+
+function createSpectatorToggle(hasHuman: boolean, ended: boolean): HTMLElement | null {
+  if (hasHuman || ended) return null;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  const on = Boolean(state.settings.spectatorGodView);
+  btn.className = `spectator-toggle-btn ${on ? 'active' : ''}`;
+  btn.textContent = on ? '👁 上帝视角（开）' : '🎭 悬念视角';
+  btn.title = '纯 AI 局可实时切换是否查看隐藏身份、夜谈与汤底';
+  btn.addEventListener('click', async () => {
+    state.settings.spectatorGodView = !state.settings.spectatorGodView;
+    renderMode();
+    await saveState(state);
+  });
+  return btn;
 }
 
 function werewolfPhaseLabel(game: WerewolfGameSession): string {
@@ -291,25 +394,7 @@ function werewolfProgressLabel(game: WerewolfGameSession): string {
     last_word: '遗言进行中…'
   };
   if (pending?.kind && kindLabels[pending.kind]) return kindLabels[pending.kind]!;
-
-  const phaseLabels: Partial<Record<WerewolfGameSession['phase'], string>> = {
-    wolf_discussion: '狼人讨论中…',
-    wolf_vote: '狼人刀人中…',
-    wolf_tiebreak_discussion: '狼人讨论中…',
-    wolf_tiebreak_vote: '狼人刀人中…',
-    seer_action: '预言家验人中…',
-    witch_action: '女巫决定中…',
-    night_start: '夜间准备中…',
-    night_resolution: '夜间结算中…',
-    death_trigger: '死亡结算中…',
-    last_word: '遗言进行中…',
-    day_speech: '白天发言中…',
-    day_vote: '投票处理中…',
-    day_tiebreak_vote: '投票处理中…',
-    exile_resolution: '放逐结算中…',
-    win_check: '胜负检查中…'
-  };
-  return phaseLabels[game.phase] ?? '游戏处理中…';
+  return werewolfPhaseLabel(game);
 }
 
 function werewolfHumanPlayer(game: WerewolfGameSession) {
@@ -318,6 +403,7 @@ function werewolfHumanPlayer(game: WerewolfGameSession) {
 
 function werewolfPhaseLabelForHuman(game: WerewolfGameSession): string {
   const human = werewolfHumanPlayer(game);
+  if (!human && state.settings.spectatorGodView) return werewolfPhaseLabel(game);
   if (game.phase.startsWith('wolf_')) return human?.role === 'wolf' ? werewolfPhaseLabel(game) : `第 ${game.day} 夜 · 夜间行动`;
   if (game.phase === 'seer_action') return human?.role === 'seer' ? werewolfPhaseLabel(game) : `第 ${game.day} 夜 · 夜间行动`;
   if (game.phase === 'witch_action') return human?.role === 'witch' ? werewolfPhaseLabel(game) : `第 ${game.day} 夜 · 夜间行动`;
@@ -327,6 +413,7 @@ function werewolfPhaseLabelForHuman(game: WerewolfGameSession): string {
 function canRevealPendingWerewolfActor(game: WerewolfGameSession): boolean {
   const pending = game.pendingTurn;
   if (!pending) return false;
+  if (!werewolfHumanPlayer(game) && state.settings.spectatorGodView) return true;
   if (pending.kind === 'speech' || pending.kind === 'last_word') return true;
   return pending.kind === 'wolf_discussion' && werewolfHumanPlayer(game)?.role === 'wolf';
 }
@@ -353,6 +440,7 @@ async function submitWerewolfHumanAction(submission: { text?: string; actionType
   const game = activeWerewolfGame();
   if (!game?.pendingHumanAction) return;
   try {
+    forceNextScrollBottom = true;
     await runtimeMessage({ type: 'SUBMIT_WEREWOLF_HUMAN_ACTION', gameId: game.id, submission });
     clearComposer();
   } catch (error) {
@@ -364,6 +452,7 @@ async function submitClocktowerHumanAction(submission: { text?: string; actionTy
   const game = activeClocktowerGame();
   if (!game?.pendingHumanAction) return;
   try {
+    forceNextScrollBottom = true;
     await runtimeMessage({ type: 'SUBMIT_CLOCKTOWER_HUMAN_ACTION', gameId: game.id, submission });
     clocktowerSelectedTargets = [];
     clearComposer();
@@ -381,10 +470,8 @@ function renderHumanActionPanel(game: WerewolfGameSession, pending: WerewolfPend
   intro.style.fontSize = '11px';
   intro.style.color = 'var(--muted)';
   intro.textContent = pending.kind === 'vote'
-    ? '请选择投票目标。所有存活玩家同时提交，全部完成后统一公布票型。'
-    : pending.prompt.includes('[CURRENT TURN]')
-      ? `轮到你行动 · ${werewolfPhaseLabelForHuman(game)}`
-      : pending.prompt;
+    ? '请选择投票目标。全部完成后统一公布票型明细。'
+    : `轮到你行动 · ${werewolfPhaseLabelForHuman(game)}`;
   panel.append(intro);
 
   for (const action of pending.expectedActions) {
@@ -424,15 +511,19 @@ function renderWerewolfSetup(): void {
   const neededAi = setup.playerCount - (setup.includeHuman ? 1 : 0);
   const selected = state.settings.werewolfProviders.filter((provider) => providerById[provider]?.enabled);
   const body = document.createElement('p');
-  body.textContent = `${setup.playerCount} 人局 · ${setup.includeHuman ? '你 + ' : ''}${neededAi} 个 AI 玩家。当前已选择 ${selected.length} 个模型，按设置中的顺序取前 ${neededAi} 个。点击下方“开始”后会为本局创建全新的独立网页会话。`;
+  body.textContent = `${setup.playerCount} 人局 · ${setup.includeHuman ? '你 + ' : ''}${neededAi} 个 AI 玩家。当前已选 ${selected.length} 个模型，取前 ${neededAi} 个。纯 AI 局支持实时切换「👁 上帝观战视角」。`;
   card.append(icon, title, body);
   messagesEl.append(card);
 }
 
 function renderWerewolfGame(game: WerewolfGameSession): void {
+  const wasNearBottom = isNearBottom();
   messagesEl.replaceChildren();
   const dashboard = document.createElement('section');
   dashboard.className = 'werewolf-dashboard';
+
+  const human = werewolfHumanPlayer(game);
+  const godView = !human && Boolean(state.settings.spectatorGodView) && game.status !== 'ended';
 
   const hero = document.createElement('div');
   hero.className = 'werewolf-hero';
@@ -445,20 +536,24 @@ function renderWerewolfGame(game: WerewolfGameSession): void {
   status.style.color = game.status === 'error' || game.status === 'paused' ? 'var(--danger)' : 'var(--muted)';
   status.style.fontSize = '10px';
   heroTitle.append(title, status);
+
   const sub = document.createElement('div');
   sub.className = 'werewolf-hero-sub';
-  sub.textContent = `${game.rulesetSnapshot.name} · 第 ${game.day} 天 · ${werewolfPhaseLabelForHuman(game)} · Final-only 回复模式`;
+  const subText = document.createElement('span');
+  subText.textContent = `${game.rulesetSnapshot.name} · 第 ${game.day} 天 · ${werewolfPhaseLabelForHuman(game)}`;
+  sub.append(subText);
+  const specToggle = createSpectatorToggle(Boolean(human), game.status === 'ended');
+  if (specToggle) sub.append(specToggle);
   hero.append(heroTitle, sub);
   dashboard.append(hero);
 
-  const human = werewolfHumanPlayer(game);
   if (human) {
     const privateCard = document.createElement('div');
     privateCard.className = 'werewolf-role-private';
     const wolfMates = human.role === 'wolf'
       ? game.players.filter((player) => player.role === 'wolf').map((player) => player.seat).join('、')
       : '';
-    privateCard.textContent = `你是 ${human.seat}号 · ${ROLE_LABELS[human.role]} · ${human.faction === 'wolf' ? '狼人阵营' : '好人阵营'}。${wolfMates ? `狼人同伴：${wolfMates}号（含你）。` : ''}游戏中的私密信息只会显示在你的视角。`;
+    privateCard.textContent = `你是 ${human.seat}号 · ${ROLE_LABELS[human.role]} · ${human.faction === 'wolf' ? '狼人阵营' : '好人阵营'}。${wolfMates ? `狼人同伴：${wolfMates}号（含你）。` : ''}私密信息仅对你的视角显示。`;
     dashboard.append(privateCard);
   }
 
@@ -476,13 +571,14 @@ function renderWerewolfGame(game: WerewolfGameSession): void {
       const humanAvatar = document.createElement('div');
       humanAvatar.textContent = '你';
       humanAvatar.style.fontWeight = '650';
-      humanAvatar.style.fontSize = '13px';
       seat.append(humanAvatar);
     }
     const name = document.createElement('strong');
     name.textContent = `${player.seat}号 · ${player.controller === 'human' ? '你' : providerLabel(player.providerId)}`;
     const role = document.createElement('span');
-    role.textContent = game.status === 'ended' || player.controller === 'human' ? ROLE_LABELS[player.role] : player.lifeState === 'dead' ? '已出局' : '身份隐藏';
+    role.textContent = game.status === 'ended' || player.controller === 'human' || godView
+      ? ROLE_LABELS[player.role]
+      : player.lifeState === 'dead' ? '已出局' : '身份隐藏';
     seat.append(name, role);
     seats.append(seat);
   }
@@ -490,15 +586,15 @@ function renderWerewolfGame(game: WerewolfGameSession): void {
 
   const events = document.createElement('div');
   events.className = 'werewolf-events';
-  for (const event of humanVisibleEvents(game)) {
-    if (!event.content) continue;
+  for (const event of humanVisibleEvents(game, godView)) {
+    if (!event.content || event.visibility.type === 'system') continue;
     const row = document.createElement('article');
     const author = event.authorSeat ? playerBySeatUi(game, event.authorSeat) : undefined;
     row.className = `werewolf-event ${event.visibility.type === 'wolf' ? 'wolf' : event.visibility.type === 'private' ? 'private' : ''} ${author?.providerId ? providerById[author.providerId].colorClass : ''}`;
     const meta = document.createElement('div');
     meta.className = 'werewolf-event-meta';
     meta.textContent = event.authorSeat
-      ? `${event.authorSeat}号 · ${author?.controller === 'human' ? '你' : providerLabel(author?.providerId)}`
+      ? `${event.authorSeat}号 · ${author?.controller === 'human' ? '你' : providerLabel(author?.providerId)}${event.visibility.type === 'wolf' ? '（狼人夜谈）' : event.visibility.type === 'private' ? '（私密记录）' : ''}`
       : event.visibility.type === 'wolf' ? '狼人频道' : event.visibility.type === 'private' ? '私密信息' : '主持人';
     const body = document.createElement('div');
     body.className = 'werewolf-event-body';
@@ -517,29 +613,23 @@ function renderWerewolfGame(game: WerewolfGameSession): void {
     const progress = current?.phase === 'preparing' ? '正在发送指令'
       : current?.responseStartedAt ? '已收到回复，等待生成完成' : current?.submissionUnconfirmedAt ? '发送未获确认，持续监听网页回复' : '已发送，等待网页回复';
     thinking.textContent = (game.phase === 'day_vote' || game.phase === 'day_tiebreak_vote'
-      ? `投票处理中…${game.pendingParallelTurns?.length ? ` 剩余 ${game.pendingParallelTurns.length + (game.pendingHumanAction ? 1 : 0)} 票` : ''}`
-      : canRevealPendingWerewolfActor(game)
-      ? `${game.pendingTurn!.seat}号 · ${providerLabel(game.pendingTurn!.provider)} 正在思考…`
-      : game.phase.startsWith('wolf_') || game.phase === 'seer_action' || game.phase === 'witch_action' || game.phase === 'night_start' || game.phase === 'night_resolution'
-          ? werewolfProgressLabel(game)
-          : '游戏处理中…') + ` · ${progress}`;
+      ? `投票处理中…${godView && current ? `（当前 ${current.seat}号 · ${providerLabel(current.provider)}）` : ''}`
+      : canRevealPendingWerewolfActor(game) && game.pendingTurn
+      ? `${game.pendingTurn.seat}号 · ${providerLabel(game.pendingTurn.provider)} 正在思考…`
+      : werewolfProgressLabel(game)) + ` · ${progress}`;
     dashboard.append(thinking);
   }
   if ((game.status === 'paused' || game.status === 'error') && game.lastError) {
     const failure = document.createElement('div');
     failure.className = 'werewolf-thinking';
     failure.style.color = 'var(--danger)';
-    // Avoid revealing a hidden player's seat or role through an error string.
-    const privatePhase = game.phase.startsWith('wolf_') || game.phase.startsWith('night_')
-      || game.phase === 'seer_action' || game.phase === 'witch_action';
-    failure.textContent = privatePhase
-      ? privateGameErrorSummary(game.lastError)
-      : game.lastError;
+    const privatePhase = !godView && (game.phase.startsWith('wolf_') || game.phase.startsWith('night_') || game.phase === 'seer_action' || game.phase === 'witch_action');
+    failure.textContent = privatePhase ? privateGameErrorSummary(game.lastError) : game.lastError;
     dashboard.append(failure);
   }
   if (game.pendingHumanAction) renderHumanActionPanel(game, game.pendingHumanAction, dashboard);
   messagesEl.append(dashboard);
-  requestAnimationFrame(() => { messagesEl.scrollTop = messagesEl.scrollHeight; });
+  maybeScrollBottom(wasNearBottom);
 }
 
 function playerBySeatUi(game: WerewolfGameSession, seat: number) {
@@ -558,7 +648,7 @@ function clocktowerPhaseLabel(game: ClocktowerGameSession): string {
     first_night: '第一夜',
     other_night: `第 ${game.day} 夜`,
     dawn: `第 ${game.day} 天天亮`,
-    day_whispers: '白天·可选私聊（公开发言前）',
+    day_whispers: '白天·可选私聊',
     day_discussion: '公开讨论',
     nomination: '提名阶段',
     accusation: '指控',
@@ -581,16 +671,6 @@ function clocktowerStatusLabel(game: ClocktowerGameSession): string {
 
 function clocktowerHumanPlayer(game: ClocktowerGameSession) {
   return game.players.find((player) => player.controller === 'human');
-}
-
-function clocktowerVisibleEvents(game: ClocktowerGameSession) {
-  const human = clocktowerHumanPlayer(game);
-  return game.events.filter((event) => {
-    if (event.visibility.type === 'public') return true;
-    if (event.visibility.type === 'post_game') return game.status === 'ended';
-    if (event.visibility.type === 'private') return Boolean(human && event.visibility.seats.includes(human.seat));
-    return false;
-  });
 }
 
 function clocktowerHumanTextTurn(pending?: ClocktowerPendingHumanAction): boolean {
@@ -654,7 +734,7 @@ function renderClocktowerSetup(): void {
   const neededAi = setup.playerCount - (setup.includeHuman ? 1 : 0);
   const selected = state.settings.clocktowerProviders.filter((provider) => providerById[provider]?.enabled);
   const body = document.createElement('p');
-  body.textContent = `${setup.playerCount} 人 · 经典身份剧本 · ${setup.setupMode === 'curated' ? '推荐阵容' : '随机合法阵容'} · ${setup.includeHuman ? '你 + ' : ''}${neededAi} 个 AI 玩家。已选择 ${selected.length} 个模型，开始时为每名 AI 创建独立网页会话。`;
+  body.textContent = `${setup.playerCount} 人 · 经典身份剧本 · ${setup.setupMode === 'curated' ? '推荐阵容' : '随机合法阵容'} · ${setup.includeHuman ? '你 + ' : ''}${neededAi} 个 AI 玩家（已选 ${selected.length} 个模型）。纯 AI 局可开启上帝视角实时查看魔典与私聊。`;
   card.append(icon, title, body);
   messagesEl.append(card);
 }
@@ -755,9 +835,14 @@ function renderClocktowerHumanActionPanel(game: ClocktowerGameSession, pending: 
 }
 
 function renderClocktowerGame(game: ClocktowerGameSession): void {
+  const wasNearBottom = isNearBottom();
   messagesEl.replaceChildren();
   const dashboard = document.createElement('section');
   dashboard.className = 'werewolf-dashboard';
+
+  const human = clocktowerHumanPlayer(game);
+  const godView = !human && Boolean(state.settings.spectatorGodView) && game.status !== 'ended';
+
   const hero = document.createElement('div');
   hero.className = 'werewolf-hero';
   const heroTitle = document.createElement('div');
@@ -769,13 +854,17 @@ function renderClocktowerGame(game: ClocktowerGameSession): void {
   status.style.color = game.status === 'error' || game.status === 'paused' ? 'var(--danger)' : 'var(--muted)';
   status.style.fontSize = '10px';
   heroTitle.append(title, status);
+
   const sub = document.createElement('div');
   sub.className = 'werewolf-hero-sub';
-  sub.textContent = `经典身份剧本 · ${game.rulesetSnapshot.playerCount} 人 · 第 ${game.day} 天 · ${clocktowerPhaseLabel(game)} · Final-only`;
+  const subText = document.createElement('span');
+  subText.textContent = `经典身份剧本 · ${game.rulesetSnapshot.playerCount} 人 · 第 ${game.day} 天 · ${clocktowerPhaseLabel(game)}`;
+  sub.append(subText);
+  const specToggle = createSpectatorToggle(Boolean(human), game.status === 'ended');
+  if (specToggle) sub.append(specToggle);
   hero.append(heroTitle, sub);
   dashboard.append(hero);
 
-  const human = clocktowerHumanPlayer(game);
   if (human) {
     const card = document.createElement('div');
     card.className = 'clocktower-private-card';
@@ -787,11 +876,19 @@ function renderClocktowerGame(game: ClocktowerGameSession): void {
         extra = ` 爪牙：${minions || '无'}；安全伪装：${game.demonBluffs.map((role) => clocktowerRoleById[role].name).join('、')}。`;
       } else {
         const demon = game.players.find((player) => player.trueCharacter === 'imp');
-        extra = ` 恶魔：${demon?.seat ?? '?'}号。`;
+        const fellowMinions = game.players.filter((p) => clocktowerRoleById[p.trueCharacter].type === 'minion' && p.seat !== human.seat).map((p) => `${p.seat}号`).join('、');
+        extra = ` 恶魔：${demon?.seat ?? '?'}号${fellowMinions ? `；同伴爪牙：${fellowMinions}` : ''}。`;
       }
     }
     card.textContent = `你是 ${human.seat}号 · ${perceived.name} · ${human.alignment === 'good' ? '善良' : '邪恶'}阵营。能力：${perceived.publicDescription}${extra}`;
     dashboard.append(card);
+  } else if (godView) {
+    const grimoireCard = document.createElement('div');
+    grimoireCard.className = 'clocktower-private-card';
+    const bluffs = game.demonBluffs.length ? `恶魔伪装：${game.demonBluffs.map((r) => clocktowerRoleById[r].name).join('、')}` : '6人小局无恶魔伪装';
+    const red = game.redHerringSeat ? ` · 红鲱鱼：${game.redHerringSeat}号` : '';
+    grimoireCard.textContent = `【上帝魔典】${bluffs}${red}`;
+    dashboard.append(grimoireCard);
   }
 
   const seats = document.createElement('div');
@@ -814,10 +911,14 @@ function renderClocktowerGame(game: ClocktowerGameSession): void {
     const name = document.createElement('strong');
     name.textContent = `${player.seat}号 · ${player.controller === 'human' ? '你' : providerLabel(player.providerId)}`;
     const role = document.createElement('span');
-    role.textContent = game.status === 'ended'
-      ? clocktowerRoleById[player.trueCharacter].name
-      : player.controller === 'human' ? clocktowerRoleById[player.perceivedCharacter].name
-        : publicAlive ? '身份隐藏' : '已死亡';
+    if (game.status === 'ended' || godView) {
+      const trueName = clocktowerRoleById[player.trueCharacter].name;
+      const drunkNote = player.trueCharacter === 'drunk' ? `(自认:${clocktowerRoleById[player.perceivedCharacter].name})` : '';
+      const poisonNote = player.poisonedUntilDay !== undefined && player.poisonedUntilDay >= game.day ? '·中毒' : '';
+      role.textContent = `${trueName}${drunkNote}${poisonNote}`;
+    } else {
+      role.textContent = player.controller === 'human' ? clocktowerRoleById[player.perceivedCharacter].name : publicAlive ? '身份隐藏' : '已死亡';
+    }
     seat.append(name, role);
     if (!publicAlive) {
       const vote = document.createElement('span');
@@ -841,16 +942,20 @@ function renderClocktowerGame(game: ClocktowerGameSession): void {
 
   const events = document.createElement('div');
   events.className = 'werewolf-events';
-  for (const event of clocktowerVisibleEvents(game)) {
+  for (const event of clocktowerViewerEvents(game, godView)) {
     if (!event.content || event.type === 'phase') continue;
     const row = document.createElement('article');
     const author = event.authorSeat ? game.players.find((player) => player.seat === event.authorSeat) : undefined;
-    row.className = `werewolf-event ${event.visibility.type === 'private' ? 'private' : ''} ${author?.providerId ? providerById[author.providerId].colorClass : ''}`;
+    const isPrivate = event.visibility.type === 'private' || event.visibility.type === 'storyteller';
+    row.className = `werewolf-event ${isPrivate ? 'private' : ''} ${author?.providerId ? providerById[author.providerId].colorClass : ''}`;
     const meta = document.createElement('div');
     meta.className = 'werewolf-event-meta';
+    const privSuffix = event.visibility.type === 'private'
+      ? `（私密：${event.visibility.seats.map((s) => `${s}号`).join('↔')}）`
+      : event.visibility.type === 'storyteller' ? '（魔典日志）' : '';
     meta.textContent = event.authorSeat
-      ? `${event.authorSeat}号 · ${author?.controller === 'human' ? '你' : providerLabel(author?.providerId)}`
-      : event.visibility.type === 'private' ? '私密信息' : '说书人';
+      ? `${event.authorSeat}号 · ${author?.controller === 'human' ? '你' : providerLabel(author?.providerId)}${privSuffix}`
+      : isPrivate ? `说书人${privSuffix}` : '说书人';
     const body = document.createElement('div');
     body.className = 'werewolf-event-body';
     body.innerHTML = renderMarkdown(event.content);
@@ -864,24 +969,24 @@ function renderClocktowerGame(game: ClocktowerGameSession): void {
   if (game.pendingTurn) {
     const thinking = document.createElement('div');
     thinking.className = 'werewolf-thinking';
-    const hidden = game.phase === 'first_night' || game.phase === 'other_night';
+    const hidden = (game.phase === 'first_night' || game.phase === 'other_night') && !godView;
     const progress = game.pendingTurn.phase === 'preparing' ? '正在发送指令'
       : game.pendingTurn.responseStartedAt ? '已收到回复，等待生成完成' : game.pendingTurn.submissionUnconfirmedAt ? '发送未获确认，持续监听网页回复' : '已发送，等待网页回复';
-    thinking.textContent = (hidden ? '夜间行动处理中…' : `${game.pendingTurn.seat}号正在行动…`) + ` · ${progress}`;
+    thinking.textContent = (hidden ? '夜间行动处理中…' : `${game.pendingTurn.seat}号 · ${providerLabel(game.pendingTurn.provider)} 正在行动…`) + ` · ${progress}`;
     dashboard.append(thinking);
   }
   if ((game.status === 'paused' || game.status === 'error') && game.lastError) {
     const failure = document.createElement('div');
     failure.className = 'werewolf-thinking';
     failure.style.color = 'var(--danger)';
-    failure.textContent = game.phase === 'first_night' || game.phase === 'other_night'
+    failure.textContent = (game.phase === 'first_night' || game.phase === 'other_night') && !godView
       ? privateGameErrorSummary(game.lastError)
       : game.lastError;
     dashboard.append(failure);
   }
   if (game.pendingHumanAction) renderClocktowerHumanActionPanel(game, game.pendingHumanAction, dashboard);
   messagesEl.append(dashboard);
-  requestAnimationFrame(() => { messagesEl.scrollTop = messagesEl.scrollHeight; });
+  maybeScrollBottom(wasNearBottom);
 }
 
 function renderClocktower(): void {
@@ -890,14 +995,76 @@ function renderClocktower(): void {
   else renderClocktowerGame(game);
 }
 
+function renderUndercover(): void {
+  const game = activeUndercoverGame();
+  if (!game) {
+    messagesEl.replaceChildren();
+    const card = document.createElement('section');
+    card.className = 'werewolf-setup-card';
+    const title = document.createElement('h3');
+    title.textContent = '🕵️ 谁是卧底';
+    const setup = state.undercoverSetup;
+    const needed = setup.playerCount - (setup.includeHuman ? 1 : 0);
+    const body = document.createElement('p');
+    body.textContent = `${setup.playerCount} 人局（${setup.playerCount <= 5 ? 1 : setup.undercoverCount} 卧底）· ${setup.includeHuman ? '你 + ' : ''}${needed} 个 AI 玩家。每名玩家只知道自己的词，不知道自己是平民还是卧底！节奏轻快，5 分钟一局。`;
+    card.append(title, body);
+    messagesEl.append(card);
+    return;
+  }
+  const wasNearBottom = isNearBottom();
+  renderUndercoverGameView(messagesEl, game, state, {
+    providerLabel,
+    providerIconUrl,
+    renderMarkdown,
+    decorateRenderedMarkdown,
+    createReplyActions,
+    createSpectatorToggle,
+    privateGameErrorSummary
+  }, (actionType, targetSeat) => {
+    forceNextScrollBottom = true;
+    void runtimeMessage({ type: 'SUBMIT_UNDERCOVER_HUMAN_ACTION', gameId: game.id, submission: { actionType, targetSeat } })
+      .catch((err: Error) => showComposerError(err.message));
+  });
+  maybeScrollBottom(wasNearBottom);
+}
+
+function renderSoup(): void {
+  const game = activeSoupGame();
+  if (!game) {
+    messagesEl.replaceChildren();
+    const card = document.createElement('section');
+    card.className = 'werewolf-setup-card';
+    const title = document.createElement('h3');
+    title.textContent = '🥣 AI 海龟汤（情境推理）';
+    const setup = state.soupSetup;
+    const needed = setup.detectiveCount - (setup.includeHuman ? 1 : 0);
+    const body = document.createElement('p');
+    body.textContent = `汤主：${providerLabel(setup.hostProviderId)} · 侦探团：${setup.includeHuman ? '你 + ' : ''}${needed} 名 AI（限 ${setup.maxQuestions} 问）。侦探轮流提「是/不是」封闭问题，抽丝剥茧还原离奇故事背后的完整真相。`;
+    card.append(title, body);
+    messagesEl.append(card);
+    return;
+  }
+  const wasNearBottom = isNearBottom();
+  renderSoupGameView(messagesEl, game, state, {
+    providerLabel,
+    providerIconUrl,
+    renderMarkdown,
+    decorateRenderedMarkdown,
+    createReplyActions,
+    createSpectatorToggle,
+    privateGameErrorSummary
+  });
+  maybeScrollBottom(wasNearBottom);
+}
+
 function updateStreamingBubbleInPlace(messageId: string, text: string): boolean {
   const row = [...messagesEl.children].find((item) =>
     (item as HTMLElement).dataset.messageId === messageId) as HTMLElement | undefined;
   if (!row || row.dataset.messageStatus !== 'streaming') return false;
   if (row.dataset.renderedText === text) return true;
-  const bubble = row.querySelector<HTMLElement>('.message-bubble');
+  const bubble = row.querySelector<HTMLElement>('.message-bubble-content') ?? row.querySelector<HTMLElement>('.message-bubble');
   if (!bubble) return false;
-  const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 90;
+  const nearBottom = isNearBottom();
   bubble.innerHTML = renderMarkdown(text || '…');
   decorateRenderedMarkdown(bubble);
   row.dataset.renderedText = text;
@@ -905,17 +1072,72 @@ function updateStreamingBubbleInPlace(messageId: string, text: string): boolean 
   return true;
 }
 
+function renderDebateQuickSetup(session: ConversationSession): HTMLElement {
+  const box = document.createElement('section');
+  box.className = 'expert-quick-setup';
+  const styleRow = document.createElement('label');
+  styleRow.textContent = '讨论赛制';
+  const styleSelect = document.createElement('select');
+  styleSelect.className = 'expert-select';
+  for (const [val, text] of [['free', '自由圆桌接力'], ['debate', '正反方辩论赛']] as const) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = text;
+    styleSelect.append(opt);
+  }
+  styleSelect.value = session.roundtableStyle ?? 'free';
+  styleSelect.addEventListener('change', async () => {
+    session.roundtableStyle = styleSelect.value as RoundtableStyle;
+    renderMode();
+    await saveState(state);
+  });
+  styleRow.append(styleSelect);
+  box.append(styleRow);
+
+  if (session.roundtableStyle === 'debate') {
+    const activeProviders = state.settings.roundtableProviders.filter((id) => providerById[id]?.enabled);
+    for (const provider of activeProviders) {
+      const row = document.createElement('label');
+      row.textContent = providerLabel(provider);
+      const roleSelect = document.createElement('select');
+      roleSelect.className = 'expert-select';
+      for (const [roleVal, roleText] of [['pro', '正方（立论辩护）'], ['con', '反方（质询挑刺）'], ['judge', '独立裁判（评议裁决）']] as const) {
+        const opt = document.createElement('option');
+        opt.value = roleVal;
+        opt.textContent = roleText;
+        roleSelect.append(opt);
+      }
+      roleSelect.value = resolveDebateRole(session, provider, activeProviders);
+      roleSelect.addEventListener('change', async () => {
+        session.debateRoles ??= {};
+        session.debateRoles[provider] = roleSelect.value as DebateRole;
+        await saveState(state);
+      });
+      row.append(roleSelect);
+      box.append(row);
+    }
+  }
+  return box;
+}
+
 function renderMessages(): void {
-  if (state.activeMode === 'werewolf') {
-    renderWerewolf();
+  if (state.activeMode === 'werewolf') { renderWerewolf(); return; }
+  if (state.activeMode === 'clocktower') { renderClocktower(); return; }
+  if (state.activeMode === 'undercover') { renderUndercover(); return; }
+  if (state.activeMode === 'soup') { renderSoup(); return; }
+  if (state.activeMode === 'leaderboard') {
+    renderLeaderboardView({
+      container: messagesEl,
+      state,
+      filter: leaderboardFilter,
+      onFilterChange: (next) => { leaderboardFilter = next; renderMessages(); },
+      providerIconUrl,
+      onToast: showComposerError
+    });
     return;
   }
-  if (state.activeMode === 'clocktower') {
-    renderClocktower();
-    return;
-  }
+
   const session = activeSession();
-  // Preserve selection and scroll while only streaming text changes.
   const rows = [...messagesEl.children] as HTMLElement[];
   if (session.messages.length > 0 && rows.length === session.messages.length &&
     session.messages.every((message, index) =>
@@ -928,16 +1150,23 @@ function renderMessages(): void {
     }
     return;
   }
+
+  const wasNearBottom = isNearBottom();
   messagesEl.replaceChildren();
   if (!session.messages.length) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     empty.textContent = session.mode === 'qa'
-      ? '同时向多个 AI 提问，回复会按模型分别显示。'
+      ? '同时向多个 AI 提问，回复按模型分别展示；完成后支持一键「汇总结论」或「匿名盲评」。'
       : session.mode === 'roundtable'
-        ? '输入问题并设置轮数，AI 会按设置顺序依次接力。'
-        : '选择专家预设后开始讨论。专家提示词只在各模型首次发言时注入，不写入会话正文。';
+        ? session.roundtableStyle === 'debate'
+          ? '正反方辩论模式：各模型按正方立论、反方质询与独立裁判流程交锋。'
+          : '输入议题并设置轮数，参与 AI 按顺序阅读前文接力讨论。'
+        : '为各模型分配专属专家身份，按顺序协作评审或拆解复杂任务。';
     messagesEl.appendChild(empty);
+    if (session.mode === 'roundtable') {
+      messagesEl.append(renderDebateQuickSetup(session));
+    }
     if (session.mode === 'expert') {
       const quick = document.createElement('section');
       quick.className = 'expert-quick-setup';
@@ -967,7 +1196,7 @@ function renderMessages(): void {
 
   for (const message of session.messages) {
     const row = document.createElement('article');
-    row.className = `message-row ${message.role}`;
+    row.className = `message-row ${message.role}${message.kind ? ' special-fullwidth' : ''}`;
     row.dataset.messageId = message.id;
     row.dataset.messageStatus = message.status ?? '';
     if (message.status !== 'streaming') liveStreamText.delete(message.id);
@@ -986,25 +1215,42 @@ function renderMessages(): void {
       meta.append(icon);
     }
     const author = document.createElement('span');
-    author.textContent = message.role === 'user' ? '你' : providerDisplayLabel(session, message.provider);
+    author.textContent = message.role === 'user' ? '你' : (message.kind ? providerLabel(message.provider) : providerDisplayLabel(session, message.provider));
     meta.append(author);
     if (message.kind === 'summary') {
       const tag = document.createElement('span');
       tag.className = 'summary-label';
       tag.textContent = '汇总结论';
       meta.append(tag);
+    } else if (message.kind === 'blind_review') {
+      const tag = document.createElement('span');
+      tag.className = 'summary-label';
+      tag.textContent = '匿名盲评报告';
+      meta.append(tag);
     }
 
     const bubble = document.createElement('div');
     bubble.className = 'message-bubble';
-    if (message.role === 'assistant') {
-      bubble.innerHTML = renderMarkdown(displayText || (message.status === 'pending' ? '…' : ''));
-      decorateRenderedMarkdown(bubble);
-    } else {
-      const text = document.createElement('div');
-      text.textContent = message.text;
-      bubble.append(text);
+    if (message.kind === 'blind_review' && message.blindMapping) {
+      const banner = document.createElement('div');
+      banner.className = 'blind-mapping-banner';
+      const pairs = Object.entries(message.blindMapping)
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([code, pid]) => `候选 ${code} = ${providerLabel(pid)}`)
+        .join(' · ');
+      banner.textContent = `🏷 盲评编号揭晓：${pairs}`;
+      bubble.append(banner);
     }
+
+    const contentBox = document.createElement('div');
+    contentBox.className = 'message-bubble-content';
+    if (message.role === 'assistant') {
+      contentBox.innerHTML = renderMarkdown(displayText || (message.status === 'pending' ? '…' : ''));
+      decorateRenderedMarkdown(contentBox);
+    } else {
+      contentBox.textContent = message.text;
+    }
+    bubble.append(contentBox);
 
     if (message.attachments?.length) {
       const files = document.createElement('div');
@@ -1047,7 +1293,7 @@ function renderMessages(): void {
     }
     messagesEl.append(row);
   }
-  requestAnimationFrame(() => { messagesEl.scrollTop = messagesEl.scrollHeight; });
+  maybeScrollBottom(wasNearBottom);
 }
 
 function renderSequentialControls(): void {
@@ -1056,6 +1302,13 @@ function renderSequentialControls(): void {
   const rounds = Math.max(1, Math.min(99, Number(session.rounds) || 1));
   roundNumber.value = String(rounds);
   roundRange.value = String(Math.min(8, rounds));
+  el<HTMLSelectElement>('checkpointModeSelect').value = session.checkpointMode ?? 'off';
+  const styleWrap = el<HTMLElement>('roundtableStyleWrap');
+  styleWrap.classList.toggle('hidden', session.mode !== 'roundtable');
+  if (session.mode === 'roundtable') {
+    el<HTMLSelectElement>('roundtableStyleSelect').value = session.roundtableStyle ?? 'free';
+  }
+
   const execution = session.execution;
   roundActionButton.textContent = execution?.status === 'running' ? '中断' : execution?.status === 'paused' ? '继续' : '开始';
   roundActionButton.classList.toggle('danger', execution?.status === 'running');
@@ -1064,14 +1317,20 @@ function renderSequentialControls(): void {
     const provider = operation?.provider ?? execution.providers[execution.providerIndex];
     roundtableStatus.textContent = `${provider ? `正在等待 ${providerDisplayLabel(session, provider)}` : '准备中'} · ${execution.roundIndex + 1}/${execution.targetRounds} 轮`;
   } else if (execution?.status === 'paused') {
-    roundtableStatus.textContent = `已中断，可继续 · ${Math.min(execution.roundIndex + 1, execution.targetRounds)}/${execution.targetRounds} 轮`;
+    const nextProvider = execution.providers[execution.providerIndex];
+    if (execution.pausedAtCheckpoint) {
+      roundtableStatus.textContent = `⏸ 检查点待拍板（下一位：${providerDisplayLabel(session, nextProvider)}）`;
+      messageInput.placeholder = '可选：输入拍板意见或补充方向，点「继续」推进下一位…';
+    } else {
+      roundtableStatus.textContent = `已暂停，可继续 · ${Math.min(execution.roundIndex + 1, execution.targetRounds)}/${execution.targetRounds} 轮`;
+    }
   } else {
-    roundtableStatus.textContent = '待开始';
+    roundtableStatus.textContent = session.mode === 'roundtable' && session.roundtableStyle === 'debate' ? '正反辩论 · 待开始' : '待开始';
   }
 }
 
 interface GameLaunch {
-  mode: 'werewolf' | 'clocktower';
+  mode: 'werewolf' | 'clocktower' | 'undercover' | 'soup';
   cancelRequested: boolean;
   gameId?: string;
 }
@@ -1095,9 +1354,9 @@ function privateGameErrorSummary(error?: string): string {
     return 'AI 已返回文字，但行动格式无法按游戏规则结算；已暂停，请检查模型输出后继续。';
   }
   if (error && /未确认|超时|无响应|等待|发送阶段/.test(error)) {
-    return 'AI 网页回复未能完成后台确认；已暂停。网页出现文字不代表扩展已收到最终结果。';
+    return 'AI 网页回复未能完成后台确认；已暂停。';
   }
-  return '后台 AI 操作异常，已暂停本局；请检查模型网页连接状态后继续。';
+  return error || '后台 AI 操作异常，已暂停本局；请检查模型网页连接状态后继续。';
 }
 
 function renderWerewolfControls(): void {
@@ -1111,7 +1370,7 @@ function renderWerewolfControls(): void {
 
   composer.classList.toggle('hidden', !textTurn);
   composer.classList.toggle('werewolf-human-composer', textTurn);
-  attachButton.classList.toggle('hidden', true);
+  attachButton.classList.add('hidden');
   qaSendButton.classList.add('hidden');
   humanSend.classList.toggle('hidden', !textTurn);
   attachmentTray.classList.add('hidden');
@@ -1151,14 +1410,16 @@ async function handleWerewolfAction(): Promise<void> {
       const needed = setup.playerCount - (setup.includeHuman ? 1 : 0);
       const providers = state.settings.werewolfProviders.filter((provider) => providerById[provider]?.enabled);
       if (providers.length < needed) return showComposerError(`当前 ${setup.playerCount} 人配置至少需要 ${needed} 个已接入 AI 模型`);
+      const selectedProviders = providers.slice(0, needed);
       launch = { mode: 'werewolf', cancelRequested: false };
       pendingGameLaunch = launch;
       renderWerewolfControls();
-      await refreshProviderAvailability(providers.slice(0, needed), false);
+      await refreshProviderAvailability(selectedProviders, false);
       if (launch.cancelRequested) return;
+      rejectKnownBrokenProviders(selectedProviders);
       const normalized: WerewolfSetupSettings = {
         ...setup,
-        providerIds: providers,
+        providerIds: selectedProviders,
         presetId: `werewolf-v1-${setup.playerCount}`
       };
       const response = await runtimeMessage<{ success: true; gameId: string }>({ type: 'CREATE_WEREWOLF_GAME', setup: normalized });
@@ -1219,7 +1480,7 @@ function renderClocktowerControls(): void {
 
   composer.classList.toggle('hidden', !textTurn);
   composer.classList.toggle('werewolf-human-composer', textTurn);
-  attachButton.classList.toggle('hidden', true);
+  attachButton.classList.add('hidden');
   qaSendButton.classList.add('hidden');
   humanSend.classList.toggle('hidden', !textTurn);
   attachmentTray.classList.add('hidden');
@@ -1329,26 +1590,283 @@ async function handleClocktowerHumanTextSend(): Promise<void> {
   await submitClocktowerHumanAction({ text });
 }
 
+function renderUndercoverControls(): void {
+  const game = activeUndercoverGame();
+  const actionButton = el<HTMLButtonElement>('undercoverActionButton');
+  const status = el<HTMLElement>('undercoverStatus');
+  const composer = el<HTMLElement>('composer');
+  const humanSend = el<HTMLButtonElement>('undercoverHumanSendButton');
+  const textTurn = Boolean(game?.pendingHumanAction && !game.pendingHumanAction.expectedActions.length);
+
+  composer.classList.toggle('hidden', !textTurn);
+  composer.classList.toggle('werewolf-human-composer', textTurn);
+  el<HTMLButtonElement>('attachButton').classList.add('hidden');
+  qaSendButton.classList.add('hidden');
+  humanSend.classList.toggle('hidden', !textTurn);
+  attachmentTray.classList.add('hidden');
+  messageInput.placeholder = '输入 1–2 句对词语的描述（切勿直接说出原词）…';
+
+  if (gameLaunchButton('undercover', actionButton, status)) return;
+  if (!game) {
+    actionButton.textContent = '开始';
+    actionButton.classList.remove('danger');
+    status.textContent = `${state.undercoverSetup.playerCount} 人局 · 待开始`;
+    return;
+  }
+  actionButton.textContent = game.status === 'running' || game.status === 'waiting_human'
+    ? '中断'
+    : game.status === 'paused' || game.status === 'error' ? '继续'
+      : game.status === 'ended' ? '新局' : '开始';
+  actionButton.classList.toggle('danger', game.status === 'running' || game.status === 'waiting_human');
+  status.textContent = undercoverStatusLabel(game);
+}
+
+async function handleUndercoverAction(): Promise<void> {
+  if (pendingGameLaunch?.mode === 'undercover') {
+    pendingGameLaunch.cancelRequested = true;
+    renderUndercoverControls();
+    return;
+  }
+  if (pendingGameLaunch) return;
+  const game = activeUndercoverGame();
+  let launch: GameLaunch | undefined;
+  try {
+    if (!game) {
+      const setup = state.undercoverSetup;
+      const needed = setup.playerCount - (setup.includeHuman ? 1 : 0);
+      const providers = state.settings.undercoverProviders.filter((id) => providerById[id]?.enabled);
+      if (providers.length < needed) return showComposerError(`当前 ${setup.playerCount} 人局至少需要 ${needed} 个可用 AI 模型`);
+      const selected = providers.slice(0, needed);
+      launch = { mode: 'undercover', cancelRequested: false };
+      pendingGameLaunch = launch;
+      renderUndercoverControls();
+      await refreshProviderAvailability(selected, false);
+      if (launch.cancelRequested) return;
+      rejectKnownBrokenProviders(selected);
+      const created = await runtimeMessage<{ success: true; gameId: string }>({
+        type: 'CREATE_UNDERCOVER_GAME',
+        setup: { ...setup, providerIds: selected } satisfies UndercoverSetupSettings
+      });
+      state.activeUndercoverGameId = created.gameId;
+      launch.gameId = created.gameId;
+      if (launch.cancelRequested) {
+        await runtimeMessage({ type: 'DELETE_UNDERCOVER_GAME', gameId: created.gameId });
+        state.activeUndercoverGameId = undefined;
+        return;
+      }
+      await runtimeMessage({ type: 'START_UNDERCOVER_GAME', gameId: created.gameId });
+      if (launch.cancelRequested) await runtimeMessage({ type: 'INTERRUPT_UNDERCOVER_GAME', gameId: created.gameId });
+      return;
+    }
+    if (game.status === 'running' || game.status === 'waiting_human') {
+      await runtimeMessage({ type: 'INTERRUPT_UNDERCOVER_GAME', gameId: game.id });
+      return;
+    }
+    if (game.status === 'error' && game.phase === 'setup') {
+      launch = { mode: 'undercover', cancelRequested: false, gameId: game.id };
+      pendingGameLaunch = launch;
+      renderUndercoverControls();
+      await runtimeMessage({ type: 'START_UNDERCOVER_GAME', gameId: game.id });
+      return;
+    }
+    if (game.status === 'paused' || game.status === 'error') {
+      await runtimeMessage({ type: 'RESUME_UNDERCOVER_GAME', gameId: game.id });
+      return;
+    }
+    if (game.status === 'ended') {
+      await runtimeMessage({ type: 'SET_ACTIVE_UNDERCOVER_GAME' });
+      state.activeUndercoverGameId = undefined;
+      renderMode();
+      return;
+    }
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  } finally {
+    if (launch && pendingGameLaunch === launch) pendingGameLaunch = undefined;
+    if (state.activeMode === 'undercover') renderUndercoverControls();
+  }
+}
+
+async function handleUndercoverHumanTextSend(): Promise<void> {
+  const game = activeUndercoverGame();
+  if (!game?.pendingHumanAction || game.pendingHumanAction.expectedActions.length > 0) return;
+  const text = messageInput.value.trim();
+  if (!text) return showComposerError('请输入你的词语描述');
+  forceNextScrollBottom = true;
+  try {
+    await runtimeMessage({ type: 'SUBMIT_UNDERCOVER_HUMAN_ACTION', gameId: game.id, submission: { text } });
+    clearComposer();
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+function renderSoupControls(): void {
+  const game = activeSoupGame();
+  const actionButton = el<HTMLButtonElement>('soupActionButton');
+  const status = el<HTMLElement>('soupStatus');
+  const composer = el<HTMLElement>('composer');
+  const sendGroup = el<HTMLElement>('soupHumanSendGroup');
+  const askButton = el<HTMLButtonElement>('soupAskButton');
+  const textTurn = Boolean(game?.pendingHumanAction);
+
+  composer.classList.toggle('hidden', !textTurn);
+  composer.classList.toggle('werewolf-human-composer', textTurn);
+  el<HTMLButtonElement>('attachButton').classList.add('hidden');
+  qaSendButton.classList.add('hidden');
+  sendGroup.classList.toggle('hidden', !textTurn);
+  askButton.classList.toggle('hidden', game?.pendingHumanAction?.kind === 'final_solve');
+  attachmentTray.classList.add('hidden');
+  messageInput.placeholder = game?.pendingHumanAction?.kind === 'final_solve'
+    ? '常规提问已用完，请写出你还原的完整汤底真相…'
+    : '输入一个「是/不是」问题，或写完整真相点「破案」…';
+
+  if (gameLaunchButton('soup', actionButton, status)) return;
+  if (!game) {
+    actionButton.textContent = '开始';
+    actionButton.classList.remove('danger');
+    status.textContent = `汤主 ${providerLabel(state.soupSetup.hostProviderId)} · 待开始`;
+    return;
+  }
+  actionButton.textContent = game.status === 'running' || game.status === 'waiting_human'
+    ? '中断'
+    : game.status === 'paused' || game.status === 'error' ? '继续'
+      : game.status === 'ended' ? '新局' : '开始';
+  actionButton.classList.toggle('danger', game.status === 'running' || game.status === 'waiting_human');
+  status.textContent = soupStatusLabel(game);
+}
+
+async function handleSoupAction(): Promise<void> {
+  if (pendingGameLaunch?.mode === 'soup') {
+    pendingGameLaunch.cancelRequested = true;
+    renderSoupControls();
+    return;
+  }
+  if (pendingGameLaunch) return;
+  const game = activeSoupGame();
+  let launch: GameLaunch | undefined;
+  try {
+    if (!game) {
+      const setup = state.soupSetup;
+      const neededDet = setup.detectiveCount - (setup.includeHuman ? 1 : 0);
+      const detPool = state.settings.soupProviders.filter((id) => providerById[id]?.enabled && id !== setup.hostProviderId);
+      if (detPool.length < neededDet) {
+        return showComposerError(`海龟汤需要汤主（${providerLabel(setup.hostProviderId)}）之外至少 ${neededDet} 个不同的侦探模型`);
+      }
+      const selectedDet = detPool.slice(0, neededDet);
+      const allProviders = [setup.hostProviderId, ...selectedDet];
+      launch = { mode: 'soup', cancelRequested: false };
+      pendingGameLaunch = launch;
+      renderSoupControls();
+      await refreshProviderAvailability(allProviders, false);
+      if (launch.cancelRequested) return;
+      rejectKnownBrokenProviders(allProviders);
+      const created = await runtimeMessage<{ success: true; gameId: string }>({
+        type: 'CREATE_SOUP_GAME',
+        setup: { ...setup, detectiveProviderIds: selectedDet } satisfies SoupSetupSettings
+      });
+      state.activeSoupGameId = created.gameId;
+      launch.gameId = created.gameId;
+      if (launch.cancelRequested) {
+        await runtimeMessage({ type: 'DELETE_SOUP_GAME', gameId: created.gameId });
+        state.activeSoupGameId = undefined;
+        return;
+      }
+      await runtimeMessage({ type: 'START_SOUP_GAME', gameId: created.gameId });
+      if (launch.cancelRequested) await runtimeMessage({ type: 'INTERRUPT_SOUP_GAME', gameId: created.gameId });
+      return;
+    }
+    if (game.status === 'running' || game.status === 'waiting_human') {
+      await runtimeMessage({ type: 'INTERRUPT_SOUP_GAME', gameId: game.id });
+      return;
+    }
+    if (game.status === 'error' && game.phase === 'setup') {
+      launch = { mode: 'soup', cancelRequested: false, gameId: game.id };
+      pendingGameLaunch = launch;
+      renderSoupControls();
+      await runtimeMessage({ type: 'START_SOUP_GAME', gameId: game.id });
+      return;
+    }
+    if (game.status === 'paused' || game.status === 'error') {
+      await runtimeMessage({ type: 'RESUME_SOUP_GAME', gameId: game.id });
+      return;
+    }
+    if (game.status === 'ended') {
+      await runtimeMessage({ type: 'SET_ACTIVE_SOUP_GAME' });
+      state.activeSoupGameId = undefined;
+      renderMode();
+      return;
+    }
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  } finally {
+    if (launch && pendingGameLaunch === launch) pendingGameLaunch = undefined;
+    if (state.activeMode === 'soup') renderSoupControls();
+  }
+}
+
+async function handleSoupHumanSend(isSolveAttempt: boolean): Promise<void> {
+  const game = activeSoupGame();
+  if (!game?.pendingHumanAction) return;
+  const text = messageInput.value.trim();
+  if (!text) return showComposerError(isSolveAttempt ? '请输入完整的汤底还原内容' : '请输入你的问题');
+  forceNextScrollBottom = true;
+  try {
+    await runtimeMessage({ type: 'SUBMIT_SOUP_HUMAN_ACTION', gameId: game.id, submission: { text, isSolveAttempt } });
+    clearComposer();
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  }
+}
+
 function renderMode(): void {
+  const gameFamily = isGameSubMode(state.activeMode);
   document.body.dataset.mode = state.activeMode;
-  document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.mode === state.activeMode));
+  document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((tab) => {
+    const tabMode = tab.dataset.mode;
+    tab.classList.toggle('active', tabMode === 'games' ? gameFamily : tabMode === state.activeMode);
+  });
+  const gameSubnav = el<HTMLElement>('gameSubnav');
+  gameSubnav.classList.toggle('hidden', !gameFamily);
+  if (gameFamily) {
+    document.querySelectorAll<HTMLButtonElement>('.game-subtab[data-game-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.gameMode === state.activeMode);
+    });
+  }
+
   const sequential = isSequentialMode(state.activeMode);
   const werewolf = state.activeMode === 'werewolf';
   const clocktower = state.activeMode === 'clocktower';
+  const undercover = state.activeMode === 'undercover';
+  const soup = state.activeMode === 'soup';
+  const leaderboard = state.activeMode === 'leaderboard';
+
+  el<HTMLElement>('composerDock').classList.toggle('hidden', leaderboard);
   roundControls.classList.toggle('hidden', !sequential);
   el<HTMLElement>('werewolfControls').classList.toggle('hidden', !werewolf);
   el<HTMLElement>('clocktowerControls').classList.toggle('hidden', !clocktower);
-  qaSendButton.classList.toggle('hidden', sequential || werewolf || clocktower);
+  el<HTMLElement>('undercoverControls').classList.toggle('hidden', !undercover);
+  el<HTMLElement>('soupControls').classList.toggle('hidden', !soup);
+
+  qaSendButton.classList.toggle('hidden', sequential || gameFamily);
   el<HTMLButtonElement>('werewolfHumanSendButton').classList.add('hidden');
   el<HTMLButtonElement>('clocktowerHumanSendButton').classList.add('hidden');
-  if (!werewolf && !clocktower) {
-    el<HTMLElement>('composer').classList.remove('hidden');
+  el<HTMLButtonElement>('undercoverHumanSendButton').classList.add('hidden');
+  el<HTMLElement>('soupHumanSendGroup').classList.add('hidden');
+
+  if (!gameFamily) {
+    el<HTMLElement>('composer').classList.remove('hidden', 'werewolf-human-composer');
     el<HTMLButtonElement>('attachButton').classList.remove('hidden');
     messageInput.placeholder = '输入消息，或粘贴图片/附件…';
   }
-  el<HTMLButtonElement>('newConversationButton').title = state.activeMode === 'werewolf' ? '新狼人杀对局' : state.activeMode === 'clocktower' ? '新迷雾议会对局' : `新${modeLabel(state.activeMode)}会话`;
+
+  el<HTMLButtonElement>('newConversationButton').title = gameFamily
+    ? `新${modeLabel(state.activeMode === 'leaderboard' ? 'werewolf' : state.activeMode)}对局`
+    : `新${modeLabel(state.activeMode)}会话`;
+
   renderMessages();
-  if (!sequential && !werewolf && !clocktower) {
+
+  if (state.activeMode === 'qa') {
     const pending = Object.keys(activeSession().pendingOperations ?? {}).length > 0;
     qaSendButton.textContent = pending ? '中断' : '发送';
     qaSendButton.setAttribute('aria-label', pending ? '中断本轮 AI 对话' : '发送');
@@ -1358,6 +1876,8 @@ function renderMode(): void {
   renderSummaryControls();
   if (werewolf) renderWerewolfControls();
   if (clocktower) renderClocktowerControls();
+  if (undercover) renderUndercoverControls();
+  if (soup) renderSoupControls();
 }
 
 function renderSummaryControls(): void {
@@ -1368,21 +1888,23 @@ function renderSummaryControls(): void {
   }
   const session = activeSession();
   const done = session.messages.filter((message) =>
-    message.role === 'assistant' && message.status === 'completed' && message.text.trim() && message.kind !== 'summary');
+    message.role === 'assistant' && message.status === 'completed' && message.text.trim() && !message.kind);
   const busy = Object.keys(session.pendingOperations ?? {}).length > 0 || session.execution?.status === 'running';
   controls.classList.toggle('hidden', done.length < 2 || busy);
   if (done.length < 2 || busy) return;
   const select = el<HTMLSelectElement>('summaryProviderSelect');
   const selected = select.value;
-  const providers = [...new Set(done.map((message) => message.provider).filter((id): id is ProviderId => Boolean(id)))];
+  const completedProviders = [...new Set(done.map((message) => message.provider).filter((id): id is ProviderId => Boolean(id)))];
+  const allEnabled = PROVIDERS.filter((p) => p.enabled).map((p) => p.id);
+  const ordered = [...completedProviders, ...allEnabled.filter((id) => !completedProviders.includes(id))];
   select.replaceChildren();
-  for (const provider of providers) {
+  for (const provider of ordered) {
     const option = document.createElement('option');
     option.value = provider;
     option.textContent = providerLabel(provider);
     select.append(option);
   }
-  if (providers.includes(selected as ProviderId)) select.value = selected;
+  if (ordered.includes(selected as ProviderId)) select.value = selected;
 }
 
 function renderAttachmentTray(): void {
@@ -1513,10 +2035,11 @@ async function handleQaSend(): Promise<void> {
   if (!selectedProviders.length) return showComposerError('请先在设置里选择至少一个已接入模型');
   const providers = compatibleAttachmentProviders(selectedProviders, payload);
   if (!providers.length) return showComposerError('所选模型无法上传附件，请更换模型或附带文字');
-  await refreshProviderAvailability(providers, false);
+  void refreshProviderAvailability(providers, false);
   session.messages.push({ id: id('msg'), role: 'user', text: payload.text, attachments: attachmentMetadata(payload), createdAt: Date.now(), status: 'completed' });
   if (session.title === '新会话') session.title = deriveTitle(payload);
   touchSession(session);
+  forceNextScrollBottom = true;
   clearComposer();
   renderMessages();
   await saveState(state);
@@ -1537,7 +2060,7 @@ async function handleSequentialAction(): Promise<void> {
   if (session.execution?.status === 'paused') {
     const supplementalPayload = takeComposerPayload();
     try {
-      await refreshProviderAvailability(session.execution.providers, false);
+      forceNextScrollBottom = true;
       await runtimeMessage({
         type: 'RESUME_SEQUENTIAL_SESSION',
         sessionId: session.id,
@@ -1555,7 +2078,7 @@ async function handleSequentialAction(): Promise<void> {
   const providers = providersForMode(session.mode).filter((provider) => providerById[provider].enabled);
   if (providers.length < 2) return showComposerError(`${modeLabel(session.mode)}至少选择两个已接入模型`);
   if (!compatibleAttachmentProviders(providers, payload).length) return showComposerError('所选模型无法上传附件，请更换模型或附带文字');
-  await refreshProviderAvailability(providers, false);
+  void refreshProviderAvailability(providers, false);
   if (session.mode === 'expert' && session.messages.length === 0) {
     session.expertAssignments = captureExpertAssignments();
     session.expertInitializedProviders = [];
@@ -1564,6 +2087,7 @@ async function handleSequentialAction(): Promise<void> {
   session.messages.push({ id: id('msg'), role: 'user', text: payload.text, attachments: attachmentMetadata(payload), createdAt: Date.now(), status: 'completed' });
   if (session.title === '新会话') session.title = deriveTitle(payload);
   touchSession(session);
+  forceNextScrollBottom = true;
   clearComposer();
   renderMessages();
   renderSequentialControls();
@@ -1581,11 +2105,13 @@ async function handleSequentialAction(): Promise<void> {
   }
 }
 
+let toastTimer: number | undefined;
 function showComposerError(text: string): void {
   const toast = el<HTMLElement>('toast');
   toast.textContent = text;
   toast.classList.remove('hidden');
-  window.setTimeout(() => {
+  if (toastTimer !== undefined) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
     toast.classList.add('hidden');
   }, 4000);
 }
@@ -1609,8 +2135,9 @@ function providerOptionBase(providerId: ProviderId, checked: boolean): { row: HT
   const statusDot = document.createElement('span');
   const statusState: ProviderAvailabilityState = availability?.state ?? 'unknown';
   statusDot.className = `provider-status-dot ${statusState}`;
-  statusDot.setAttribute('aria-label', availability?.reason ?? (statusState === 'ready' ? '已登录，可用' : statusState === 'error' ? '不可用或未登录' : '未检测或页面未打开'));
-  statusDot.title = availability?.reason ?? (statusState === 'ready' ? '已登录，可用' : statusState === 'error' ? '不可用或未登录' : '未检测或页面未打开');
+  const tip = availability?.reason ?? (statusState === 'ready' ? '已登录，可用' : statusState === 'error' ? '不可用或未登录' : '未检测或页面未打开');
+  statusDot.setAttribute('aria-label', tip);
+  statusDot.title = tip;
   row.append(checkbox, icon, name, statusDot);
   if (!provider.enabled) {
     const badge = document.createElement('small');
@@ -1640,6 +2167,65 @@ function createPresetSelect(selectedId: string | undefined, title: string, onCha
   return select;
 }
 
+function renderOrderedProviderChecklist(
+  containerId: string,
+  getList: () => ProviderId[],
+  setList: (next: ProviderId[]) => Promise<void>,
+  extraControl?: (providerId: ProviderId) => HTMLElement | null
+): void {
+  const container = el<HTMLElement>(containerId);
+  container.replaceChildren();
+  const selected = getList();
+  const ordered = [
+    ...selected.map((pid) => providerById[pid]).filter(Boolean),
+    ...PROVIDERS.filter((p) => !selected.includes(p.id))
+  ];
+  for (const provider of ordered) {
+    const { row, checkbox } = providerOptionBase(provider.id, selected.includes(provider.id));
+    checkbox.addEventListener('change', async () => {
+      const next = [...getList()];
+      if (checkbox.checked && !next.includes(provider.id)) next.push(provider.id);
+      if (!checkbox.checked) {
+        const idx = next.indexOf(provider.id);
+        if (idx >= 0) next.splice(idx, 1);
+      }
+      await setList(next);
+      renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
+    });
+    const extra = extraControl?.(provider.id);
+    if (extra) row.append(extra);
+    if (provider.enabled && checkbox.checked) {
+      const index = getList().indexOf(provider.id);
+      const up = document.createElement('button');
+      up.type = 'button';
+      up.className = 'order-button';
+      up.textContent = '↑';
+      up.disabled = index <= 0;
+      up.addEventListener('click', async () => {
+        if (index <= 0) return;
+        const next = [...getList()];
+        [next[index - 1], next[index]] = [next[index], next[index - 1]];
+        await setList(next);
+        renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
+      });
+      const down = document.createElement('button');
+      down.type = 'button';
+      down.className = 'order-button';
+      down.textContent = '↓';
+      down.disabled = index < 0 || index >= getList().length - 1;
+      down.addEventListener('click', async () => {
+        if (index < 0 || index >= getList().length - 1) return;
+        const next = [...getList()];
+        [next[index + 1], next[index]] = [next[index], next[index + 1]];
+        await setList(next);
+        renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
+      });
+      row.append(up, down);
+    }
+    container.append(row);
+  }
+}
+
 function renderQaSettings(): void {
   const container = el<HTMLElement>('qaProviderSettings');
   container.replaceChildren();
@@ -1662,85 +2248,9 @@ function renderQaSettings(): void {
   }
 }
 
-function selectedProviders(mode: SequentialMode): ProviderId[] {
-  void mode;
-  return state.settings.roundtableProviders;
-}
-
-function setSelectedProviders(mode: SequentialMode, providers: ProviderId[]): void {
-  void mode;
-  state.settings.roundtableProviders = providers;
-}
-
 function syncBlankExpertSessionAssignments(): void {
   const session = ensureActiveSession('expert');
   if (!session.messages.length) session.expertAssignments = captureExpertAssignments();
-}
-
-function renderSequentialSettings(mode: SequentialMode, containerId: string): void {
-  const container = el<HTMLElement>(containerId);
-  container.replaceChildren();
-  const selected = selectedProviders(mode);
-  const ordered = [...selected.map((providerId) => providerById[providerId]).filter(Boolean), ...PROVIDERS.filter((provider) => !selected.includes(provider.id))];
-
-  for (const provider of ordered) {
-    const { row, checkbox } = providerOptionBase(provider.id, selected.includes(provider.id));
-    checkbox.addEventListener('change', async () => {
-      const next = [...selectedProviders(mode)];
-      if (checkbox.checked && !next.includes(provider.id)) next.push(provider.id);
-      if (!checkbox.checked) {
-        const index = next.indexOf(provider.id);
-        if (index >= 0) next.splice(index, 1);
-      }
-      setSelectedProviders(mode, next);
-      syncBlankExpertSessionAssignments();
-      await saveState(state);
-      renderSequentialSettings(mode, containerId);
-    });
-
-    if (provider.enabled) {
-      row.append(createPresetSelect(state.settings.expertPresetByProvider[provider.id], `${provider.label} 专家预设`, async (presetId) => {
-        if (presetId) state.settings.expertPresetByProvider[provider.id] = presetId;
-        else delete state.settings.expertPresetByProvider[provider.id];
-        syncBlankExpertSessionAssignments();
-        await saveState(state);
-      }));
-    }
-
-    if (provider.enabled && checkbox.checked) {
-      const index = selectedProviders(mode).indexOf(provider.id);
-      const up = document.createElement('button');
-      up.type = 'button';
-      up.className = 'order-button';
-      up.textContent = '↑';
-      up.title = '提前发言';
-      up.disabled = index <= 0;
-      up.addEventListener('click', async () => {
-        if (index <= 0) return;
-        const next = [...selectedProviders(mode)];
-        [next[index - 1], next[index]] = [next[index], next[index - 1]];
-        setSelectedProviders(mode, next);
-        await saveState(state);
-        renderSequentialSettings(mode, containerId);
-      });
-      const down = document.createElement('button');
-      down.type = 'button';
-      down.className = 'order-button';
-      down.textContent = '↓';
-      down.title = '延后发言';
-      down.disabled = index < 0 || index >= selectedProviders(mode).length - 1;
-      down.addEventListener('click', async () => {
-        if (index < 0 || index >= selectedProviders(mode).length - 1) return;
-        const next = [...selectedProviders(mode)];
-        [next[index + 1], next[index]] = [next[index], next[index + 1]];
-        setSelectedProviders(mode, next);
-        await saveState(state);
-        renderSequentialSettings(mode, containerId);
-      });
-      row.append(up, down);
-    }
-    container.append(row);
-  }
 }
 
 async function persistWerewolfSettings(): Promise<void> {
@@ -1750,26 +2260,29 @@ async function persistWerewolfSettings(): Promise<void> {
   await runtimeMessage({ type: 'UPDATE_WEREWOLF_SETUP', setup: state.werewolfSetup });
 }
 
+function populateSeatOptions(select: HTMLSelectElement, maxSeat: number, current: number, enabled: boolean): void {
+  select.replaceChildren();
+  const rnd = document.createElement('option');
+  rnd.value = '0';
+  rnd.textContent = '随机';
+  select.append(rnd);
+  for (let s = 1; s <= maxSeat; s += 1) {
+    const opt = document.createElement('option');
+    opt.value = String(s);
+    opt.textContent = `${s}号`;
+    select.append(opt);
+  }
+  select.value = String(current <= maxSeat ? current : 0);
+  select.disabled = !enabled;
+}
+
 function renderWerewolfSettings(): void {
-  const container = el<HTMLElement>('werewolfProviderSettings');
   const countSelect = el<HTMLSelectElement>('werewolfPlayerCount');
   const humanToggle = el<HTMLInputElement>('werewolfIncludeHuman');
   const humanSeat = el<HTMLSelectElement>('werewolfHumanSeat');
   countSelect.value = String(state.werewolfSetup.playerCount);
   humanToggle.checked = state.werewolfSetup.includeHuman;
-  humanSeat.replaceChildren();
-  const randomOption = document.createElement('option');
-  randomOption.value = '0';
-  randomOption.textContent = '随机';
-  humanSeat.append(randomOption);
-  for (let seat = 1; seat <= state.werewolfSetup.playerCount; seat += 1) {
-    const option = document.createElement('option');
-    option.value = String(seat);
-    option.textContent = `${seat}号`;
-    humanSeat.append(option);
-  }
-  humanSeat.value = String(state.werewolfSetup.humanSeat <= state.werewolfSetup.playerCount ? state.werewolfSetup.humanSeat : 0);
-  humanSeat.disabled = !state.werewolfSetup.includeHuman;
+  populateSeatOptions(humanSeat, state.werewolfSetup.playerCount, state.werewolfSetup.humanSeat, state.werewolfSetup.includeHuman);
 
   countSelect.onchange = async () => {
     const value = Number(countSelect.value) as 6 | 7 | 8;
@@ -1791,57 +2304,15 @@ function renderWerewolfSettings(): void {
     await persistWerewolfSettings();
   };
 
-  container.replaceChildren();
-  const selected = state.settings.werewolfProviders;
-  const ordered = [...selected.map((providerId) => providerById[providerId]).filter(Boolean), ...PROVIDERS.filter((provider) => !selected.includes(provider.id))];
-  for (const provider of ordered) {
-    const { row, checkbox } = providerOptionBase(provider.id, selected.includes(provider.id));
-    checkbox.addEventListener('change', async () => {
-      const next = [...state.settings.werewolfProviders];
-      if (checkbox.checked && !next.includes(provider.id)) next.push(provider.id);
-      if (!checkbox.checked) {
-        const index = next.indexOf(provider.id);
-        if (index >= 0) next.splice(index, 1);
-      }
+  renderOrderedProviderChecklist(
+    'werewolfProviderSettings',
+    () => state.settings.werewolfProviders,
+    async (next) => {
       state.settings.werewolfProviders = next;
       await persistWerewolfSettings();
-      renderWerewolfSettings();
       if (state.activeMode === 'werewolf' && !activeWerewolfGame()) renderMode();
-    });
-    if (provider.enabled && checkbox.checked) {
-      const index = state.settings.werewolfProviders.indexOf(provider.id);
-      const up = document.createElement('button');
-      up.type = 'button';
-      up.className = 'order-button';
-      up.textContent = '↑';
-      up.title = '提前座位顺序';
-      up.disabled = index <= 0;
-      up.addEventListener('click', async () => {
-        if (index <= 0) return;
-        const next = [...state.settings.werewolfProviders];
-        [next[index - 1], next[index]] = [next[index], next[index - 1]];
-        state.settings.werewolfProviders = next;
-        await persistWerewolfSettings();
-        renderWerewolfSettings();
-      });
-      const down = document.createElement('button');
-      down.type = 'button';
-      down.className = 'order-button';
-      down.textContent = '↓';
-      down.title = '延后座位顺序';
-      down.disabled = index >= state.settings.werewolfProviders.length - 1;
-      down.addEventListener('click', async () => {
-        if (index < 0 || index >= state.settings.werewolfProviders.length - 1) return;
-        const next = [...state.settings.werewolfProviders];
-        [next[index + 1], next[index]] = [next[index], next[index + 1]];
-        state.settings.werewolfProviders = next;
-        await persistWerewolfSettings();
-        renderWerewolfSettings();
-      });
-      row.append(up, down);
     }
-    container.append(row);
-  }
+  );
 }
 
 async function persistClocktowerSettings(): Promise<void> {
@@ -1851,7 +2322,6 @@ async function persistClocktowerSettings(): Promise<void> {
 }
 
 function renderClocktowerSettings(): void {
-  const container = el<HTMLElement>('clocktowerProviderSettings');
   const countSelect = el<HTMLSelectElement>('clocktowerPlayerCount');
   const scriptSelect = el<HTMLSelectElement>('clocktowerScript');
   const setupMode = el<HTMLSelectElement>('clocktowerSetupMode');
@@ -1861,19 +2331,7 @@ function renderClocktowerSettings(): void {
   scriptSelect.value = state.clocktowerSetup.scriptId;
   setupMode.value = state.clocktowerSetup.setupMode;
   humanToggle.checked = state.clocktowerSetup.includeHuman;
-  humanSeat.replaceChildren();
-  const randomOption = document.createElement('option');
-  randomOption.value = '0';
-  randomOption.textContent = '随机';
-  humanSeat.append(randomOption);
-  for (let seat = 1; seat <= state.clocktowerSetup.playerCount; seat += 1) {
-    const option = document.createElement('option');
-    option.value = String(seat);
-    option.textContent = String(seat) + '号';
-    humanSeat.append(option);
-  }
-  humanSeat.value = String(state.clocktowerSetup.humanSeat <= state.clocktowerSetup.playerCount ? state.clocktowerSetup.humanSeat : 0);
-  humanSeat.disabled = !state.clocktowerSetup.includeHuman;
+  populateSeatOptions(humanSeat, state.clocktowerSetup.playerCount, state.clocktowerSetup.humanSeat, state.clocktowerSetup.includeHuman);
 
   countSelect.onchange = async () => {
     const value = Number(countSelect.value) as 6 | 7 | 8;
@@ -1882,10 +2340,6 @@ function renderClocktowerSettings(): void {
     await persistClocktowerSettings();
     renderClocktowerSettings();
     if (state.activeMode === 'clocktower' && !activeClocktowerGame()) renderMode();
-  };
-  scriptSelect.onchange = async () => {
-    state.clocktowerSetup.scriptId = 'trouble-brewing';
-    await persistClocktowerSettings();
   };
   setupMode.onchange = async () => {
     state.clocktowerSetup.setupMode = setupMode.value as ClocktowerSetupSettings['setupMode'];
@@ -1904,57 +2358,183 @@ function renderClocktowerSettings(): void {
     await persistClocktowerSettings();
   };
 
-  container.replaceChildren();
-  const selected = state.settings.clocktowerProviders;
-  const ordered = [...selected.map((providerId) => providerById[providerId]).filter(Boolean), ...PROVIDERS.filter((provider) => !selected.includes(provider.id))];
-  for (const provider of ordered) {
-    const { row, checkbox } = providerOptionBase(provider.id, selected.includes(provider.id));
-    checkbox.addEventListener('change', async () => {
-      const next = [...state.settings.clocktowerProviders];
-      if (checkbox.checked && !next.includes(provider.id)) next.push(provider.id);
-      if (!checkbox.checked) {
-        const index = next.indexOf(provider.id);
-        if (index >= 0) next.splice(index, 1);
-      }
+  renderOrderedProviderChecklist(
+    'clocktowerProviderSettings',
+    () => state.settings.clocktowerProviders,
+    async (next) => {
       state.settings.clocktowerProviders = next;
       await persistClocktowerSettings();
-      renderClocktowerSettings();
       if (state.activeMode === 'clocktower' && !activeClocktowerGame()) renderMode();
-    });
-    if (provider.enabled && checkbox.checked) {
-      const index = state.settings.clocktowerProviders.indexOf(provider.id);
-      const up = document.createElement('button');
-      up.type = 'button';
-      up.className = 'order-button';
-      up.textContent = '↑';
-      up.title = '提前座位顺序';
-      up.disabled = index <= 0;
-      up.addEventListener('click', async () => {
-        if (index <= 0) return;
-        const next = [...state.settings.clocktowerProviders];
-        [next[index - 1], next[index]] = [next[index], next[index - 1]];
-        state.settings.clocktowerProviders = next;
-        await persistClocktowerSettings();
-        renderClocktowerSettings();
-      });
-      const down = document.createElement('button');
-      down.type = 'button';
-      down.className = 'order-button';
-      down.textContent = '↓';
-      down.title = '延后座位顺序';
-      down.disabled = index >= state.settings.clocktowerProviders.length - 1;
-      down.addEventListener('click', async () => {
-        if (index < 0 || index >= state.settings.clocktowerProviders.length - 1) return;
-        const next = [...state.settings.clocktowerProviders];
-        [next[index + 1], next[index]] = [next[index], next[index + 1]];
-        state.settings.clocktowerProviders = next;
-        await persistClocktowerSettings();
-        renderClocktowerSettings();
-      });
-      row.append(up, down);
     }
-    container.append(row);
+  );
+}
+
+async function persistUndercoverSettings(): Promise<void> {
+  state.undercoverSetup.providerIds = [...state.settings.undercoverProviders];
+  await saveState(state);
+  await runtimeMessage({ type: 'UPDATE_UNDERCOVER_SETUP', setup: state.undercoverSetup });
+}
+
+function renderUndercoverSettings(): void {
+  const countSelect = el<HTMLSelectElement>('undercoverPlayerCount');
+  const ucCountSelect = el<HTMLSelectElement>('undercoverCountSelect');
+  const humanToggle = el<HTMLInputElement>('undercoverIncludeHuman');
+  const humanSeat = el<HTMLSelectElement>('undercoverHumanSeat');
+  const customCiv = el<HTMLInputElement>('undercoverCustomCivilian');
+  const customSpy = el<HTMLInputElement>('undercoverCustomSpy');
+
+  countSelect.value = String(state.undercoverSetup.playerCount);
+  ucCountSelect.value = String(state.undercoverSetup.playerCount <= 5 ? 1 : state.undercoverSetup.undercoverCount);
+  ucCountSelect.disabled = state.undercoverSetup.playerCount <= 5;
+  humanToggle.checked = state.undercoverSetup.includeHuman;
+  customCiv.value = state.undercoverSetup.customCivilianWord ?? '';
+  customSpy.value = state.undercoverSetup.customUndercoverWord ?? '';
+  populateSeatOptions(humanSeat, state.undercoverSetup.playerCount, state.undercoverSetup.humanSeat, state.undercoverSetup.includeHuman);
+
+  countSelect.onchange = async () => {
+    const val = Number(countSelect.value) as 4 | 5 | 6 | 7 | 8;
+    state.undercoverSetup.playerCount = val;
+    if (val <= 5) state.undercoverSetup.undercoverCount = 1;
+    if (state.undercoverSetup.humanSeat > val) state.undercoverSetup.humanSeat = 0;
+    await persistUndercoverSettings();
+    renderUndercoverSettings();
+    if (state.activeMode === 'undercover' && !activeUndercoverGame()) renderMode();
+  };
+  ucCountSelect.onchange = async () => {
+    state.undercoverSetup.undercoverCount = Number(ucCountSelect.value) === 2 ? 2 : 1;
+    await persistUndercoverSettings();
+    if (state.activeMode === 'undercover' && !activeUndercoverGame()) renderMode();
+  };
+  humanToggle.onchange = async () => {
+    state.undercoverSetup.includeHuman = humanToggle.checked;
+    if (!humanToggle.checked) state.undercoverSetup.humanSeat = 0;
+    await persistUndercoverSettings();
+    renderUndercoverSettings();
+    if (state.activeMode === 'undercover' && !activeUndercoverGame()) renderMode();
+  };
+  humanSeat.onchange = async () => {
+    state.undercoverSetup.humanSeat = Number(humanSeat.value) as UndercoverSetupSettings['humanSeat'];
+    await persistUndercoverSettings();
+  };
+  const saveWords = async () => {
+    state.undercoverSetup.customCivilianWord = customCiv.value.trim() || undefined;
+    state.undercoverSetup.customUndercoverWord = customSpy.value.trim() || undefined;
+    await persistUndercoverSettings();
+  };
+  customCiv.onchange = saveWords;
+  customSpy.onchange = saveWords;
+
+  renderOrderedProviderChecklist(
+    'undercoverProviderSettings',
+    () => state.settings.undercoverProviders,
+    async (next) => {
+      state.settings.undercoverProviders = next;
+      await persistUndercoverSettings();
+      if (state.activeMode === 'undercover' && !activeUndercoverGame()) renderMode();
+    }
+  );
+}
+
+async function persistSoupSettings(): Promise<void> {
+  state.soupSetup.hostProviderId = state.settings.soupHostProvider;
+  state.soupSetup.detectiveProviderIds = [...state.settings.soupProviders];
+  await saveState(state);
+  await runtimeMessage({ type: 'UPDATE_SOUP_SETUP', setup: state.soupSetup });
+}
+
+function renderSoupSettings(): void {
+  const hostSelect = el<HTMLSelectElement>('soupHostProviderSelect');
+  const detCount = el<HTMLSelectElement>('soupDetectiveCount');
+  const puzzleSelect = el<HTMLSelectElement>('soupPuzzleSelect');
+  const maxQ = el<HTMLInputElement>('soupMaxQuestions');
+  const humanToggle = el<HTMLInputElement>('soupIncludeHuman');
+  const humanSeat = el<HTMLSelectElement>('soupHumanSeat');
+  const customWrap = el<HTMLElement>('soupCustomFields');
+  const customSurface = el<HTMLInputElement>('soupCustomSurface');
+  const customTruth = el<HTMLTextAreaElement>('soupCustomTruth');
+
+  hostSelect.replaceChildren();
+  for (const p of PROVIDERS.filter((item) => item.enabled)) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.label;
+    hostSelect.append(opt);
   }
+  hostSelect.value = state.settings.soupHostProvider;
+
+  puzzleSelect.replaceChildren();
+  for (const [val, label] of [
+    ['random', '随机抽取题库'],
+    ...BUILTIN_SOUP_PUZZLES.map((p) => [p.id, `《${p.title}》(${p.difficulty === 'easy' ? '简单' : p.difficulty === 'medium' ? '中等' : '烧脑'})`]),
+    ['custom', '自定义汤面与汤底']
+  ]) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = label;
+    puzzleSelect.append(opt);
+  }
+  puzzleSelect.value = state.soupSetup.puzzleId || 'random';
+  customWrap.classList.toggle('hidden', puzzleSelect.value !== 'custom');
+  customSurface.value = state.soupSetup.customSurface ?? '';
+  customTruth.value = state.soupSetup.customTruth ?? '';
+
+  detCount.value = String(state.soupSetup.detectiveCount);
+  maxQ.value = String(state.soupSetup.maxQuestions || 8);
+  humanToggle.checked = state.soupSetup.includeHuman;
+  populateSeatOptions(humanSeat, state.soupSetup.detectiveCount, state.soupSetup.humanSeat, state.soupSetup.includeHuman);
+
+  hostSelect.onchange = async () => {
+    state.settings.soupHostProvider = hostSelect.value as ProviderId;
+    await persistSoupSettings();
+    if (state.activeMode === 'soup' && !activeSoupGame()) renderMode();
+  };
+  detCount.onchange = async () => {
+    const val = Number(detCount.value) as 2 | 3 | 4 | 5;
+    state.soupSetup.detectiveCount = val;
+    if (state.soupSetup.humanSeat > val) state.soupSetup.humanSeat = 0;
+    await persistSoupSettings();
+    renderSoupSettings();
+    if (state.activeMode === 'soup' && !activeSoupGame()) renderMode();
+  };
+  puzzleSelect.onchange = async () => {
+    state.soupSetup.puzzleId = puzzleSelect.value;
+    customWrap.classList.toggle('hidden', puzzleSelect.value !== 'custom');
+    await persistSoupSettings();
+  };
+  maxQ.onchange = async () => {
+    state.soupSetup.maxQuestions = Math.max(4, Math.min(24, Number(maxQ.value) || 8));
+    maxQ.value = String(state.soupSetup.maxQuestions);
+    await persistSoupSettings();
+    if (state.activeMode === 'soup' && !activeSoupGame()) renderMode();
+  };
+  humanToggle.onchange = async () => {
+    state.soupSetup.includeHuman = humanToggle.checked;
+    if (!humanToggle.checked) state.soupSetup.humanSeat = 0;
+    await persistSoupSettings();
+    renderSoupSettings();
+    if (state.activeMode === 'soup' && !activeSoupGame()) renderMode();
+  };
+  humanSeat.onchange = async () => {
+    state.soupSetup.humanSeat = Number(humanSeat.value) as SoupSetupSettings['humanSeat'];
+    await persistSoupSettings();
+  };
+  const saveCustomSoup = async () => {
+    state.soupSetup.customSurface = customSurface.value.trim() || undefined;
+    state.soupSetup.customTruth = customTruth.value.trim() || undefined;
+    await persistSoupSettings();
+  };
+  customSurface.onchange = saveCustomSoup;
+  customTruth.onchange = saveCustomSoup;
+
+  renderOrderedProviderChecklist(
+    'soupProviderSettings',
+    () => state.settings.soupProviders,
+    async (next) => {
+      state.settings.soupProviders = next;
+      await persistSoupSettings();
+      if (state.activeMode === 'soup' && !activeSoupGame()) renderMode();
+    }
+  );
 }
 
 function renderSettings(): void {
@@ -1964,10 +2544,38 @@ function renderSettings(): void {
     state.settings.replyAccelerationMode = acceleration.value as NonNullable<PersistedState['settings']['replyAccelerationMode']>;
     void saveState(state).catch((error: unknown) => showComposerError(error instanceof Error ? error.message : String(error)));
   };
+
+  const godViewToggle = el<HTMLInputElement>('spectatorGodViewToggle');
+  godViewToggle.checked = Boolean(state.settings.spectatorGodView);
+  godViewToggle.onchange = () => {
+    state.settings.spectatorGodView = godViewToggle.checked;
+    renderMode();
+    void saveState(state).catch((error: unknown) => showComposerError(error instanceof Error ? error.message : String(error)));
+  };
+
   renderQaSettings();
-  renderSequentialSettings('roundtable', 'roundtableProviderSettings');
+  renderOrderedProviderChecklist(
+    'roundtableProviderSettings',
+    () => state.settings.roundtableProviders,
+    async (next) => {
+      state.settings.roundtableProviders = next;
+      syncBlankExpertSessionAssignments();
+      await saveState(state);
+      if (state.activeMode === 'roundtable' || state.activeMode === 'expert') renderMessages();
+    },
+    (pid) => providerById[pid].enabled
+      ? createPresetSelect(state.settings.expertPresetByProvider[pid], `${providerById[pid].label} 专家预设`, async (presetId) => {
+          if (presetId) state.settings.expertPresetByProvider[pid] = presetId;
+          else delete state.settings.expertPresetByProvider[pid];
+          syncBlankExpertSessionAssignments();
+          await saveState(state);
+        })
+      : null
+  );
   renderWerewolfSettings();
   renderClocktowerSettings();
+  renderUndercoverSettings();
+  renderSoupSettings();
 }
 
 function actionIconButton(icon: string, title: string): HTMLButtonElement {
@@ -2093,7 +2701,6 @@ async function importExpertPresets(file: File): Promise<void> {
   }
 }
 
-
 let qiniuPresetBusy = false;
 
 function showQiniuPresetStatus(message: string, error = false): void {
@@ -2211,8 +2818,27 @@ async function runQiniuPresetAction(action: 'upload' | 'merge' | 'replace'): Pro
     showQiniuPresetStatus(error instanceof Error ? error.message : '七牛云操作失败。', true);
   } finally { setQiniuPresetBusy(false); }
 }
+
+function downloadMarkdown(filenameBase: string, markdown: string): void {
+  const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${filenameBase.replace(/[\\/:*?"<>|]/g, '_').slice(0, 48) || 'export'}.md`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function sessionMarkdown(session: ConversationSession): string {
-  const lines = [`# ${session.title}`, '', `- 类型：${modeLabel(session.mode)}`, `- 创建时间：${new Date(session.createdAt).toLocaleString()}`, `- 更新时间：${new Date(session.updatedAt).toLocaleString()}`];
+  const lines = [
+    `# ${session.title}`,
+    '',
+    `- 类型：${modeLabel(session.mode)}${session.mode === 'roundtable' && session.roundtableStyle === 'debate' ? '（正反辩论赛）' : ''}`,
+    `- 创建时间：${new Date(session.createdAt).toLocaleString()}`,
+    `- 更新时间：${new Date(session.updatedAt).toLocaleString()}`
+  ];
   if (session.mode === 'expert') {
     const assignments = Object.entries(session.expertAssignments ?? {}) as [ProviderId, ExpertAssignmentSnapshot][];
     const labels = assignments.filter(([, expert]) => expert?.name).map(([provider, expert]) => `${providerLabel(provider)}：${expert.name}`);
@@ -2221,26 +2847,20 @@ function sessionMarkdown(session: ConversationSession): string {
   lines.push('', '## 对话', '');
   for (const message of session.messages) {
     if (message.role === 'system') continue;
-    const author = message.role === 'user' ? '用户' : providerDisplayLabel(session, message.provider);
-    lines.push(`### ${author}`, '', message.text || (message.status === 'interrupted' ? '*已中断*' : ''), '');
+    const tag = message.kind === 'summary' ? '（汇总结论）' : message.kind === 'blind_review' ? '（匿名盲评）' : '';
+    const author = message.role === 'user' ? '用户' : `${providerDisplayLabel(session, message.provider)}${tag}`;
+    lines.push(`### ${author}`, '');
+    if (message.kind === 'blind_review' && message.blindMapping) {
+      const mappingStr = Object.entries(message.blindMapping).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `候选 ${k} = ${providerLabel(v)}`).join(' · ');
+      lines.push(`> 盲评映射：${mappingStr}`, '');
+    }
+    lines.push(message.text || (message.status === 'interrupted' ? '*已中断*' : ''), '');
     if (message.attachments?.length) {
       lines.push(message.attachments.map((item) => `- ${item.kind === 'image' ? '图片' : '附件'}：${item.name}`).join('\n'), '');
     }
     if (message.error) lines.push(`> 错误：${message.error}`, '');
   }
   return lines.join('\n').trimEnd() + '\n';
-}
-
-function exportSession(session: ConversationSession): void {
-  const blob = new Blob([sessionMarkdown(session)], { type: 'text/markdown;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `${session.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 48) || 'conversation'}.md`;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function werewolfGameMarkdown(game: WerewolfGameSession): string {
@@ -2251,8 +2871,7 @@ function werewolfGameMarkdown(game: WerewolfGameSession): string {
     '- 类型：狼人杀',
     `- 规则：${game.rulesetSnapshot.name}`,
     `- 状态：${werewolfStatusLabel(game)}`,
-    `- 创建时间：${new Date(game.createdAt).toLocaleString()}`,
-    `- 更新时间：${new Date(game.updatedAt).toLocaleString()}`
+    `- 创建时间：${new Date(game.createdAt).toLocaleString()}`
   ];
   if (human) lines.push(`- 你的座位：${human.seat}号`, `- 你的身份：${ROLE_LABELS[human.role]}`);
   if (game.status === 'ended') {
@@ -2260,7 +2879,7 @@ function werewolfGameMarkdown(game: WerewolfGameSession): string {
     lines.push(`- 最终身份：${[...game.players].sort((a, b) => a.seat - b.seat).map((player) => `${player.seat}号 ${ROLE_LABELS[player.role]}`).join('；')}`);
   }
   lines.push('', '## 游戏记录', '');
-  for (const event of humanVisibleEvents(game)) {
+  for (const event of humanVisibleEvents(game, false)) {
     if (!event.content || event.visibility.type === 'system') continue;
     const author = event.authorSeat
       ? `${event.authorSeat}号${playerBySeatUi(game, event.authorSeat)?.controller === 'human' ? ' · 你' : ''}`
@@ -2270,77 +2889,38 @@ function werewolfGameMarkdown(game: WerewolfGameSession): string {
   return lines.join('\n').trimEnd() + '\n';
 }
 
-function exportWerewolfGame(game: WerewolfGameSession): void {
-  const blob = new Blob([werewolfGameMarkdown(game)], { type: 'text/markdown;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `${game.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 48) || 'werewolf'}.md`;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function clocktowerGameMarkdown(game: ClocktowerGameSession): string {
   const human = clocktowerHumanPlayer(game);
   const lines = [
     `# ${game.title}`,
     '',
     '- 类型：迷雾议会',
-    '- 剧本：经典身份剧本',
     `- 人数：${game.rulesetSnapshot.playerCount}`,
-    `- 状态：${clocktowerStatusLabel(game)}`,
-    `- 创建时间：${new Date(game.createdAt).toLocaleString()}`,
-    `- 更新时间：${new Date(game.updatedAt).toLocaleString()}`
+    `- 状态：${clocktowerStatusLabel(game)}`
   ];
   if (human) {
-    lines.push(`- 你的座位：${human.seat}号`);
-    lines.push(`- 你认知的角色：${clocktowerRoleById[human.perceivedCharacter].name}`);
+    lines.push(`- 你的座位：${human.seat}号`, `- 你认知的角色：${clocktowerRoleById[human.perceivedCharacter].name}`);
   }
   if (game.status === 'ended') {
-    lines.push(`- 获胜阵营：${game.winner === 'good' ? '善良' : '邪恶'}`);
-    lines.push(`- 胜负原因：${game.winnerReason ?? '未记录'}`);
+    lines.push(`- 获胜阵营：${game.winner === 'good' ? '善良' : '邪恶'}（${game.winnerReason ?? ''}）`);
     lines.push(`- 最终角色：${[...game.players].sort((a, b) => a.seat - b.seat).map((player) => `${player.seat}号 ${clocktowerRoleById[player.trueCharacter].name}`).join('；')}`);
   }
   lines.push('', '## 游戏记录', '');
-  const events = game.status === 'ended'
-    ? game.events
-    : clocktowerVisibleEvents(game);
-  for (const event of events) {
+  for (const event of clocktowerViewerEvents(game, false)) {
     if (!event.content || event.type === 'phase') continue;
     if (game.status !== 'ended' && event.visibility.type === 'storyteller') continue;
-    const author = event.authorSeat ? `${event.authorSeat}号` : event.visibility.type === 'private' ? '私密信息' : event.visibility.type === 'storyteller' ? '说书人（隐藏记录）' : '说书人';
+    const author = event.authorSeat ? `${event.authorSeat}号` : event.visibility.type === 'private' ? '私密信息' : '说书人';
     lines.push(`### ${author}`, '', event.content, '');
-  }
-  if (game.status === 'ended' && game.storytellerDecisions.length) {
-    lines.push('## Storyteller 裁量记录', '');
-    for (const decision of game.storytellerDecisions) {
-      lines.push(`- ${decision.kind}：${decision.selected}（${decision.reason}）`);
-    }
-    lines.push('');
   }
   return lines.join('\n').trimEnd() + '\n';
 }
 
-function exportClocktowerGame(game: ClocktowerGameSession): void {
-  const blob = new Blob([clocktowerGameMarkdown(game)], { type: 'text/markdown;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `${game.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 48) || 'clocktower'}.md`;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 async function deleteWerewolfGame(game: WerewolfGameSession): Promise<void> {
-  if (game.status === 'running' || game.status === 'waiting_human' || game.pendingTurn) {
+  if (game.status === 'running' || game.status === 'waiting_human' || game.pendingTurn || game.pendingParallelTurns?.length) {
     showComposerError('请先中断正在运行的狼人杀对局');
     return;
   }
-  if (!window.confirm(`删除狼人杀对局“${game.title}”？此操作只删除扩展本地记录。`)) return;
+  if (!window.confirm(`删除狼人杀对局“${game.title}”？`)) return;
   try {
     await runtimeMessage({ type: 'DELETE_WEREWOLF_GAME', gameId: game.id });
     await refreshStateFromStorage();
@@ -2355,7 +2935,7 @@ async function deleteClocktowerGame(game: ClocktowerGameSession): Promise<void> 
     showComposerError('请先中断正在运行的迷雾议会对局');
     return;
   }
-  if (!window.confirm(`删除迷雾议会对局“${game.title}”？此操作只删除扩展本地记录。`)) return;
+  if (!window.confirm(`删除迷雾议会对局“${game.title}”？`)) return;
   try {
     await runtimeMessage({ type: 'DELETE_CLOCKTOWER_GAME', gameId: game.id });
     await refreshStateFromStorage();
@@ -2365,17 +2945,94 @@ async function deleteClocktowerGame(game: ClocktowerGameSession): Promise<void> 
   }
 }
 
+async function deleteUndercoverGame(game: UndercoverGameSession): Promise<void> {
+  if (game.status === 'running' || game.status === 'waiting_human' || game.pendingTurn) {
+    showComposerError('请先中断正在运行的谁是卧底对局');
+    return;
+  }
+  if (!window.confirm(`删除谁是卧底对局“${game.title}”？`)) return;
+  try {
+    await runtimeMessage({ type: 'DELETE_UNDERCOVER_GAME', gameId: game.id });
+    await refreshStateFromStorage();
+    renderHistory();
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function deleteSoupGame(game: SoupGameSession): Promise<void> {
+  if (game.status === 'running' || game.status === 'waiting_human' || game.pendingTurn) {
+    showComposerError('请先中断正在运行的海龟汤对局');
+    return;
+  }
+  if (!window.confirm(`删除海龟汤对局“${game.title}”？`)) return;
+  try {
+    await runtimeMessage({ type: 'DELETE_SOUP_GAME', gameId: game.id });
+    await refreshStateFromStorage();
+    renderHistory();
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  }
+}
+
 async function deleteSession(session: ConversationSession): Promise<void> {
-  if (session.execution?.status === 'running') {
-    showComposerError('请先中断正在运行的会话');
+  if (session.execution?.status === 'running' || Object.keys(session.pendingOperations ?? {}).length > 0) {
+    showComposerError('请先中断正在运行的会话再删除');
     return;
   }
   if (!window.confirm(`删除会话“${session.title}”？此操作只删除扩展本地记录。`)) return;
-  state.conversations = state.conversations.filter((item) => item.id !== session.id);
-  if (state.activeConversationIds[session.mode] === session.id) createSession(session.mode);
-  await saveState(state);
-  renderHistory();
-  renderMode();
+  try {
+    state.conversations = state.conversations.filter((item) => item.id !== session.id);
+    if (state.activeConversationIds[session.mode] === session.id) createSession(session.mode);
+    await saveState(state);
+    renderHistory();
+    renderMode();
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+function appendHistoryGameSection<T extends { id: string; title: string; updatedAt: number }>(
+  body: HTMLElement,
+  headingText: string,
+  items: T[],
+  activeId: string | undefined,
+  statusText: (item: T) => string,
+  onSelect: (item: T) => Promise<void>,
+  onExport: (item: T) => void,
+  onDelete: (item: T) => Promise<void>
+): void {
+  const section = document.createElement('section');
+  section.className = 'history-section';
+  const heading = document.createElement('h3');
+  heading.textContent = headingText;
+  section.append(heading);
+  const sorted = [...items].sort((a, b) => b.updatedAt - a.updatedAt);
+  if (!sorted.length) {
+    const empty = document.createElement('p');
+    empty.className = 'history-empty';
+    empty.textContent = '暂无对局';
+    section.append(empty);
+  }
+  for (const item of sorted) {
+    const card = document.createElement('div');
+    card.className = `history-card ${activeId === item.id ? 'active' : ''}`;
+    const title = document.createElement('button');
+    title.type = 'button';
+    title.className = 'history-title';
+    title.textContent = `${item.title} · ${statusText(item)}`;
+    title.addEventListener('click', () => {
+      forceNextScrollBottom = true;
+      void onSelect(item).catch((err: Error) => showComposerError(err.message));
+    });
+    const expBtn = actionIconButton(ICON_EXPORT, '导出为 Markdown');
+    expBtn.addEventListener('click', () => onExport(item));
+    const delBtn = actionIconButton(ICON_DELETE, '删除对局');
+    delBtn.addEventListener('click', () => void onDelete(item));
+    card.append(title, expBtn, delBtn);
+    section.append(card);
+  }
+  body.append(section);
 }
 
 function renderHistory(): void {
@@ -2405,13 +3062,14 @@ function renderHistory(): void {
       title.addEventListener('click', async () => {
         state.activeMode = mode;
         state.activeConversationIds[mode] = session.id;
+        forceNextScrollBottom = true;
         el<HTMLElement>('historyOverlay').classList.add('hidden');
         clearComposer();
         renderMode();
         await saveState(state);
       });
       const exportButton = actionIconButton(ICON_EXPORT, '导出为 Markdown');
-      exportButton.addEventListener('click', () => exportSession(session));
+      exportButton.addEventListener('click', () => downloadMarkdown(session.title, sessionMarkdown(session)));
       const deleteButton = actionIconButton(ICON_DELETE, '删除会话');
       deleteButton.addEventListener('click', () => void deleteSession(session));
       card.append(title, exportButton, deleteButton);
@@ -2420,122 +3078,140 @@ function renderHistory(): void {
     body.append(section);
   }
 
-  const gameSection = document.createElement('section');
-  gameSection.className = 'history-section';
-  const gameHeading = document.createElement('h3');
-  gameHeading.textContent = '狼人杀';
-  gameSection.append(gameHeading);
-  const games = [...state.werewolfGames].sort((a, b) => b.updatedAt - a.updatedAt);
-  if (!games.length) {
-    const empty = document.createElement('p');
-    empty.className = 'history-empty';
-    empty.textContent = '暂无对局';
-    gameSection.append(empty);
-  }
-  for (const game of games) {
-    const card = document.createElement('div');
-    card.className = `history-card ${state.activeWerewolfGameId === game.id ? 'active' : ''}`;
-    const title = document.createElement('button');
-    title.type = 'button';
-    title.className = 'history-title';
-    title.textContent = `${game.title} · ${werewolfStatusLabel(game)}`;
-    title.addEventListener('click', async () => {
-      try {
-        await runtimeMessage({ type: 'SET_ACTIVE_WEREWOLF_GAME', gameId: game.id });
-        state.activeMode = 'werewolf';
-        state.activeWerewolfGameId = game.id;
-        el<HTMLElement>('historyOverlay').classList.add('hidden');
-        clearComposer();
-        renderMode();
-        await saveState(state);
-      } catch (error) {
-        showComposerError(error instanceof Error ? error.message : String(error));
-      }
-    });
-    const exportButton = actionIconButton(ICON_EXPORT, '导出为 Markdown');
-    exportButton.addEventListener('click', () => exportWerewolfGame(game));
-    const deleteButton = actionIconButton(ICON_DELETE, '删除对局');
-    deleteButton.addEventListener('click', () => void deleteWerewolfGame(game));
-    card.append(title, exportButton, deleteButton);
-    gameSection.append(card);
-  }
-  body.append(gameSection);
+  appendHistoryGameSection(
+    body,
+    '狼人杀',
+    state.werewolfGames,
+    state.activeWerewolfGameId,
+    werewolfStatusLabel,
+    async (game) => {
+      await runtimeMessage({ type: 'SET_ACTIVE_WEREWOLF_GAME', gameId: game.id });
+      state.activeMode = 'werewolf';
+      state.lastGameMode = 'werewolf';
+      state.activeWerewolfGameId = game.id;
+      closeOverlay('historyOverlay');
+      clearComposer();
+      renderMode();
+      await saveState(state);
+    },
+    (game) => downloadMarkdown(game.title, werewolfGameMarkdown(game)),
+    deleteWerewolfGame
+  );
 
-  const clockSection = document.createElement('section');
-  clockSection.className = 'history-section';
-  const clockHeading = document.createElement('h3');
-  clockHeading.textContent = '迷雾议会';
-  clockSection.append(clockHeading);
-  const clockGames = [...state.clocktowerGames].sort((a, b) => b.updatedAt - a.updatedAt);
-  if (!clockGames.length) {
-    const empty = document.createElement('p');
-    empty.className = 'history-empty';
-    empty.textContent = '暂无对局';
-    clockSection.append(empty);
-  }
-  for (const game of clockGames) {
-    const card = document.createElement('div');
-    card.className = `history-card ${state.activeClocktowerGameId === game.id ? 'active' : ''}`;
-    const title = document.createElement('button');
-    title.type = 'button';
-    title.className = 'history-title';
-    title.textContent = `${game.title} · ${clocktowerStatusLabel(game)}`;
-    title.addEventListener('click', async () => {
-      try {
-        await runtimeMessage({ type: 'SET_ACTIVE_CLOCKTOWER_GAME', gameId: game.id });
-        state.activeMode = 'clocktower';
-        state.activeClocktowerGameId = game.id;
-        el<HTMLElement>('historyOverlay').classList.add('hidden');
-        clocktowerSelectedTargets = [];
-        clearComposer();
-        renderMode();
-        await saveState(state);
-      } catch (error) {
-        showComposerError(error instanceof Error ? error.message : String(error));
-      }
-    });
-    const exportButton = actionIconButton(ICON_EXPORT, '导出为 Markdown');
-    exportButton.addEventListener('click', () => exportClocktowerGame(game));
-    const deleteButton = actionIconButton(ICON_DELETE, '删除对局');
-    deleteButton.addEventListener('click', () => void deleteClocktowerGame(game));
-    card.append(title, exportButton, deleteButton);
-    clockSection.append(card);
-  }
-  body.append(clockSection);
+  appendHistoryGameSection(
+    body,
+    '迷雾议会',
+    state.clocktowerGames,
+    state.activeClocktowerGameId,
+    clocktowerStatusLabel,
+    async (game) => {
+      await runtimeMessage({ type: 'SET_ACTIVE_CLOCKTOWER_GAME', gameId: game.id });
+      state.activeMode = 'clocktower';
+      state.lastGameMode = 'clocktower';
+      state.activeClocktowerGameId = game.id;
+      clocktowerSelectedTargets = [];
+      closeOverlay('historyOverlay');
+      clearComposer();
+      renderMode();
+      await saveState(state);
+    },
+    (game) => downloadMarkdown(game.title, clocktowerGameMarkdown(game)),
+    deleteClocktowerGame
+  );
+
+  appendHistoryGameSection(
+    body,
+    '谁是卧底',
+    state.undercoverGames,
+    state.activeUndercoverGameId,
+    undercoverStatusLabel,
+    async (game) => {
+      await runtimeMessage({ type: 'SET_ACTIVE_UNDERCOVER_GAME', gameId: game.id });
+      state.activeMode = 'undercover';
+      state.lastGameMode = 'undercover';
+      state.activeUndercoverGameId = game.id;
+      closeOverlay('historyOverlay');
+      clearComposer();
+      renderMode();
+      await saveState(state);
+    },
+    (game) => downloadMarkdown(game.title, undercoverGameToMarkdown(game, providerLabel)),
+    deleteUndercoverGame
+  );
+
+  appendHistoryGameSection(
+    body,
+    'AI 海龟汤',
+    state.soupGames,
+    state.activeSoupGameId,
+    soupStatusLabel,
+    async (game) => {
+      await runtimeMessage({ type: 'SET_ACTIVE_SOUP_GAME', gameId: game.id });
+      state.activeMode = 'soup';
+      state.lastGameMode = 'soup';
+      state.activeSoupGameId = game.id;
+      closeOverlay('historyOverlay');
+      clearComposer();
+      renderMode();
+      await saveState(state);
+    },
+    (game) => downloadMarkdown(game.title, soupGameToMarkdown(game, providerLabel)),
+    deleteSoupGame
+  );
 }
 
 async function newConversation(): Promise<void> {
   const mode = state.activeMode;
+  if (mode === 'leaderboard') {
+    state.activeMode = 'werewolf';
+    state.lastGameMode = 'werewolf';
+    renderMode();
+    await saveState(state);
+    return;
+  }
   if (mode === 'werewolf') {
     const game = activeWerewolfGame();
     if (game?.status === 'running' || game?.status === 'waiting_human') return showComposerError('请先中断当前狼人杀对局再新开一局');
-    try {
-      await runtimeMessage({ type: 'SET_ACTIVE_WEREWOLF_GAME' });
-      state.activeWerewolfGameId = undefined;
-      clearComposer();
-      renderMode();
-    } catch (error) {
-      showComposerError(error instanceof Error ? error.message : String(error));
-    }
+    await runtimeMessage({ type: 'SET_ACTIVE_WEREWOLF_GAME' }).catch((e: Error) => showComposerError(e.message));
+    state.activeWerewolfGameId = undefined;
+    clearComposer();
+    renderMode();
     return;
   }
   if (mode === 'clocktower') {
     const game = activeClocktowerGame();
     if (game?.status === 'running' || game?.status === 'waiting_human') return showComposerError('请先中断当前迷雾议会对局再新开一局');
-    try {
-      await runtimeMessage({ type: 'SET_ACTIVE_CLOCKTOWER_GAME' });
-      state.activeClocktowerGameId = undefined;
-      clocktowerSelectedTargets = [];
-      clearComposer();
-      renderMode();
-    } catch (error) {
-      showComposerError(error instanceof Error ? error.message : String(error));
-    }
+    await runtimeMessage({ type: 'SET_ACTIVE_CLOCKTOWER_GAME' }).catch((e: Error) => showComposerError(e.message));
+    state.activeClocktowerGameId = undefined;
+    clocktowerSelectedTargets = [];
+    clearComposer();
+    renderMode();
+    return;
+  }
+  if (mode === 'undercover') {
+    const game = activeUndercoverGame();
+    if (game?.status === 'running' || game?.status === 'waiting_human') return showComposerError('请先中断当前谁是卧底对局再新开一局');
+    await runtimeMessage({ type: 'SET_ACTIVE_UNDERCOVER_GAME' }).catch((e: Error) => showComposerError(e.message));
+    state.activeUndercoverGameId = undefined;
+    clearComposer();
+    renderMode();
+    return;
+  }
+  if (mode === 'soup') {
+    const game = activeSoupGame();
+    if (game?.status === 'running' || game?.status === 'waiting_human') return showComposerError('请先中断当前海龟汤对局再新开一局');
+    await runtimeMessage({ type: 'SET_ACTIVE_SOUP_GAME' }).catch((e: Error) => showComposerError(e.message));
+    state.activeSoupGameId = undefined;
+    clearComposer();
+    renderMode();
     return;
   }
   const current = activeSession();
-  if (current.execution?.status === 'running') return showComposerError('请先中断当前循环再新建会话');
+  if (current.execution?.status === 'running' || Object.keys(current.pendingOperations ?? {}).length > 0) {
+    return showComposerError('请先中断当前正在运行的对话再新建会话');
+  }
   createSession(mode);
+  forceNextScrollBottom = true;
   clearComposer();
   renderMode();
   await saveState(state);
@@ -2549,8 +3225,8 @@ function closeOverlay(idValue: string): void {
   el<HTMLElement>(idValue).classList.add('hidden');
 }
 
-async function refreshStateFromStorage(): Promise<void> {
-  state = await loadState();
+function applyIncomingState(loaded: PersistedState): void {
+  state = loaded;
   uiBaseline = structuredClone(state);
   ensureActiveSession('qa');
   ensureActiveSession('roundtable');
@@ -2561,6 +3237,10 @@ async function refreshStateFromStorage(): Promise<void> {
   if (!el<HTMLElement>('historyOverlay').classList.contains('hidden')) renderHistory();
 }
 
+async function refreshStateFromStorage(): Promise<void> {
+  applyIncomingState(await loadState());
+}
+
 function wireOverlay(overlayId: string, closeButtonId: string): void {
   const overlay = el<HTMLElement>(overlayId);
   el<HTMLButtonElement>(closeButtonId).addEventListener('click', () => closeOverlay(overlayId));
@@ -2569,8 +3249,24 @@ function wireOverlay(overlayId: string, closeButtonId: string): void {
 
 function wireEvents(): void {
   document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((tab) => tab.addEventListener('click', async () => {
-    state.activeMode = tab.dataset.mode as Mode;
-    if (isConversationMode(state.activeMode)) ensureActiveSession(state.activeMode);
+    const raw = tab.dataset.mode;
+    if (raw === 'games') {
+      state.activeMode = state.lastGameMode ?? 'werewolf';
+    } else {
+      state.activeMode = raw as Mode;
+      if (isConversationMode(state.activeMode)) ensureActiveSession(state.activeMode);
+    }
+    forceNextScrollBottom = true;
+    clearComposer();
+    renderMode();
+    await saveState(state);
+  }));
+
+  document.querySelectorAll<HTMLButtonElement>('.game-subtab[data-game-mode]').forEach((btn) => btn.addEventListener('click', async () => {
+    const gameMode = btn.dataset.gameMode as GameSubMode;
+    state.activeMode = gameMode;
+    state.lastGameMode = gameMode;
+    forceNextScrollBottom = true;
     clearComposer();
     renderMode();
     await saveState(state);
@@ -2620,8 +3316,8 @@ function wireEvents(): void {
   el<HTMLButtonElement>('qiniuUpload').addEventListener('click', () => void runQiniuPresetAction('upload'));
   el<HTMLButtonElement>('qiniuDownloadMerge').addEventListener('click', () => void runQiniuPresetAction('merge'));
   el<HTMLButtonElement>('qiniuDownloadReplace').addEventListener('click', () => void runQiniuPresetAction('replace'));
-  for (const id of ['qiniuEndpoint', 'qiniuAccessKey', 'qiniuSecretKey']) {
-    el<HTMLInputElement>(id).addEventListener('input', updateQiniuPresetConfigState);
+  for (const fieldId of ['qiniuEndpoint', 'qiniuAccessKey', 'qiniuSecretKey']) {
+    el<HTMLInputElement>(fieldId).addEventListener('input', updateQiniuPresetConfigState);
   }
   expertImportInput.addEventListener('change', () => {
     const file = expertImportInput.files?.[0];
@@ -2636,36 +3332,67 @@ function wireEvents(): void {
     if (files.length) void addFiles(files);
   });
   messageInput.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey && state.activeMode === 'qa') {
-      event.preventDefault();
-      if (!Object.keys(activeSession().pendingOperations ?? {}).length) void handleQaSend();
-      return;
-    }
-    if (event.key === 'Enter' && !event.shiftKey && state.activeMode === 'werewolf' && humanTextTurn(activeWerewolfGame()?.pendingHumanAction)) {
-      event.preventDefault();
-      void handleWerewolfHumanTextSend();
-      return;
-    }
-    if (event.key === 'Enter' && !event.shiftKey && state.activeMode === 'clocktower' && clocktowerHumanTextTurn(activeClocktowerGame()?.pendingHumanAction)) {
-      event.preventDefault();
-      void handleClocktowerHumanTextSend();
+    if (event.key === 'Enter' && !event.shiftKey) {
+      if (state.activeMode === 'qa') {
+        event.preventDefault();
+        if (!Object.keys(activeSession().pendingOperations ?? {}).length) void handleQaSend();
+        return;
+      }
+      if (state.activeMode === 'werewolf' && humanTextTurn(activeWerewolfGame()?.pendingHumanAction)) {
+        event.preventDefault();
+        void handleWerewolfHumanTextSend();
+        return;
+      }
+      if (state.activeMode === 'clocktower' && clocktowerHumanTextTurn(activeClocktowerGame()?.pendingHumanAction)) {
+        event.preventDefault();
+        void handleClocktowerHumanTextSend();
+        return;
+      }
+      if (state.activeMode === 'undercover' && activeUndercoverGame()?.pendingHumanAction && !activeUndercoverGame()!.pendingHumanAction!.expectedActions.length) {
+        event.preventDefault();
+        void handleUndercoverHumanTextSend();
+        return;
+      }
+      if (state.activeMode === 'soup' && activeSoupGame()?.pendingHumanAction) {
+        event.preventDefault();
+        void handleSoupHumanSend(activeSoupGame()?.pendingHumanAction?.kind === 'final_solve');
+      }
     }
   });
+
   qaSendButton.addEventListener('click', () => void handleQaSend());
   roundActionButton.addEventListener('click', () => void handleSequentialAction());
   el<HTMLButtonElement>('summaryActionButton').addEventListener('click', () => {
     if (!isConversationMode(state.activeMode)) return;
     const sessionId = activeSession().id;
     const provider = el<HTMLSelectElement>('summaryProviderSelect').value as ProviderId;
-    if (!providerById[provider]) return showComposerError('请选择汇总模型');
+    if (!providerById[provider]) return showComposerError('请选择评审模型');
+    forceNextScrollBottom = true;
     void runtimeMessage({ type: 'SUMMARIZE_SESSION', sessionId, provider })
-      .then(() => showComposerError('已提交汇总请求'))
+      .then(() => showComposerError('已提交汇总结论请求'))
       .catch((error: Error) => showComposerError(error.message));
   });
+  el<HTMLButtonElement>('blindReviewActionButton').addEventListener('click', () => {
+    if (!isConversationMode(state.activeMode)) return;
+    const sessionId = activeSession().id;
+    const provider = el<HTMLSelectElement>('summaryProviderSelect').value as ProviderId;
+    if (!providerById[provider]) return showComposerError('请选择盲评裁判模型');
+    forceNextScrollBottom = true;
+    void runtimeMessage({ type: 'BLIND_REVIEW_SESSION', sessionId, provider })
+      .then(() => showComposerError('已提交匿名盲评请求（候选顺序已随机打乱）'))
+      .catch((error: Error) => showComposerError(error.message));
+  });
+
   el<HTMLButtonElement>('werewolfActionButton').addEventListener('click', () => void handleWerewolfAction());
   el<HTMLButtonElement>('werewolfHumanSendButton').addEventListener('click', () => void handleWerewolfHumanTextSend());
   el<HTMLButtonElement>('clocktowerActionButton').addEventListener('click', () => void handleClocktowerAction());
   el<HTMLButtonElement>('clocktowerHumanSendButton').addEventListener('click', () => void handleClocktowerHumanTextSend());
+  el<HTMLButtonElement>('undercoverActionButton').addEventListener('click', () => void handleUndercoverAction());
+  el<HTMLButtonElement>('undercoverHumanSendButton').addEventListener('click', () => void handleUndercoverHumanTextSend());
+  el<HTMLButtonElement>('soupActionButton').addEventListener('click', () => void handleSoupAction());
+  el<HTMLButtonElement>('soupAskButton').addEventListener('click', () => void handleSoupHumanSend(false));
+  el<HTMLButtonElement>('soupSolveButton').addEventListener('click', () => void handleSoupHumanSend(true));
+
   roundRange.addEventListener('input', () => { roundNumber.value = roundRange.value; });
   roundRange.addEventListener('change', () => {
     const session = activeSession();
@@ -2686,6 +3413,21 @@ function wireEvents(): void {
     touchSession(session);
     void saveState(state);
   });
+  el<HTMLSelectElement>('checkpointModeSelect').addEventListener('change', (event) => {
+    const session = activeSession();
+    if (!isSequentialMode(session.mode)) return;
+    session.checkpointMode = (event.target as HTMLSelectElement).value as CheckpointMode;
+    touchSession(session);
+    void saveState(state);
+  });
+  el<HTMLSelectElement>('roundtableStyleSelect').addEventListener('change', (event) => {
+    const session = activeSession();
+    if (session.mode !== 'roundtable') return;
+    session.roundtableStyle = (event.target as HTMLSelectElement).value as RoundtableStyle;
+    touchSession(session);
+    renderMode();
+    void saveState(state);
+  });
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message?.source !== 'background' || message.type !== 'STREAM_DELTA') return;
@@ -2697,7 +3439,10 @@ function wireEvents(): void {
     if (isActiveConversation(owner)) updateStreamingBubbleInPlace(operation.messageId, text);
   });
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === 'local' && changes[STORAGE_KEY]) void refreshStateFromStorage();
+    if (areaName !== 'local' || !changes[STORAGE_KEY]) return;
+    const nextVal = changes[STORAGE_KEY].newValue as Partial<PersistedState> | undefined;
+    if (nextVal) applyIncomingState(normalizeLoadedState(nextVal));
+    else void refreshStateFromStorage();
   });
 }
 

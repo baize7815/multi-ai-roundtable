@@ -232,9 +232,10 @@ function startMonitor(operationId: string, generation: number, marker: MonitorMa
 }
 
 async function tryFinalize(operationId: string): Promise<boolean> {
-  if (activeOperationId !== operationId) return false;
+  if (activeOperationId && activeOperationId !== operationId) return false;
   const marker = await loadMarker(operationId);
   if (!marker) return false;
+  activeOperationId = operationId;
   return recoverStableProviderReply({
     operationId, provider: PROVIDER,
     readSnapshot: () => {

@@ -380,10 +380,15 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
         return true;
       }
       if (message?.type === "PROVIDER_CANCEL") {
-        if (message.operationId) privateGameOperations.delete(String(message.operationId));
-        options.cancel(message.operationId).then(() => {
-          endOperationKeepAlive(message.operationId);
-          operationPhases.delete(message.operationId);
+        const cancelOpId = message.operationId ? String(message.operationId) : void 0;
+        if (cancelOpId) privateGameOperations.delete(cancelOpId);
+        options.cancel(cancelOpId).then(async () => {
+          endOperationKeepAlive(cancelOpId);
+          if (cancelOpId) {
+            operationPhases.delete(cancelOpId);
+            terminalEvents.delete(cancelOpId);
+            await chrome.storage.local.remove([`${BASELINE_KEY_PREFIX}${cancelOpId}`, `${TERMINAL_KEY_PREFIX}${cancelOpId}`]).catch(() => void 0);
+          }
           sendResponse({ success: true });
         }).catch((error) => sendResponse({ success: false, error: error instanceof Error ? error.message : String(error) }));
         return true;
@@ -618,7 +623,10 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
       }
       await waitForDomMutation(350);
     }
-    if (isCurrent(operationId, generation)) emitProviderEvent({ type: "PROVIDER_ERROR", provider: PROVIDER, operationId, error: "\u8C46\u5305\u76D1\u542C\u8D85\u65F6\uFF0C\u672A\u786E\u8BA4\u56DE\u590D\u751F\u6210\u7ED3\u675F" });
+    if (isCurrent(operationId, generation)) {
+      await chrome.storage.local.remove(`${JOURNAL_PREFIX}${operationId}`).catch(() => void 0);
+      emitProviderEvent({ type: "PROVIDER_ERROR", provider: PROVIDER, operationId, error: "\u8C46\u5305\u76D1\u542C\u8D85\u65F6\uFF0C\u672A\u786E\u8BA4\u56DE\u590D\u751F\u6210\u7ED3\u675F" });
+    }
   }
   async function submit(journal, generation) {
     if (isPrivateGameOperation(journal.operationId) || journal.submissionAttempted) {
@@ -715,11 +723,12 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
     });
   }
   async function tryFinalize(operationId) {
-    if (activeOperationId !== operationId) return false;
+    if (activeOperationId && activeOperationId !== operationId) return false;
     const key = `${JOURNAL_PREFIX}${operationId}`;
     const saved = await chrome.storage.local.get(key);
     const journal = saved[key];
     if (!journal || journal.operationId !== operationId) return false;
+    activeOperationId = operationId;
     return recoverStableProviderReply({
       operationId,
       provider: PROVIDER,
@@ -770,6 +779,8 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
     if (operationId && activeOperationId && operationId !== activeOperationId) return;
     monitorAbort += 1;
     findCancelButton()?.click();
+    const targetId = operationId || activeOperationId;
+    if (targetId) await chrome.storage.local.remove(`${JOURNAL_PREFIX}${targetId}`).catch(() => void 0);
     activeOperationId = null;
   }
   function ready() {

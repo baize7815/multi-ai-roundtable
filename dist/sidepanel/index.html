@@ -19,8 +19,7 @@
           <button class="mode-tab active" data-mode="qa" aria-label="AI 对话" title="AI 对话"><img src="../SVG/AI 对话.svg" alt="" /><span class="mode-tab-label">对话</span></button>
           <button class="mode-tab" data-mode="roundtable" aria-label="AI 圆桌" title="AI 圆桌"><img src="../SVG/AI 圆桌.svg" alt="" /><span class="mode-tab-label">圆桌</span></button>
           <button class="mode-tab" data-mode="expert" aria-label="专家团" title="专家团"><img src="../SVG/专家团.svg" alt="" /><span class="mode-tab-label">专家团</span></button>
-          <button class="mode-tab" data-mode="werewolf" aria-label="狼人杀" title="狼人杀"><img src="../SVG/狼人杀.svg" alt="" /><span class="mode-tab-label">狼人杀</span></button>
-          <button class="mode-tab" data-mode="clocktower" aria-label="迷雾议会" title="迷雾议会"><img src="../SVG/迷雾议会.svg" alt="" /><span class="mode-tab-label">议会</span></button>
+          <button class="mode-tab" data-mode="games" aria-label="推理游戏与战绩" title="推理游戏与战绩"><img src="../SVG/狼人杀.svg" alt="" /><span class="mode-tab-label">游戏</span></button>
         </nav>
         <div class="topbar-actions">
           <button id="expertPresetButton" class="icon-button" aria-label="预设管理" title="预设管理"><svg width="22" height="22" viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M40 20C40 26.8077 35.7484 32.6224 29.7555 34.9336H24H18.2445C12.2516 32.6224 8 26.8077 8 20C8 11.1634 15.1634 4 24 4C32.8366 4 40 11.1634 40 20Z" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M29.7557 34.9336L29.0766 43.0831C29.0334 43.6014 28.6001 44 28.08 44H19.9203C19.4002 44 18.9669 43.6014 18.9238 43.0831L18.2446 34.9336" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 17V23L24 20L30 23V17" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
@@ -29,9 +28,23 @@
         </div>
       </header>
 
+      <nav id="gameSubnav" class="game-subnav hidden" aria-label="推理游戏分类">
+        <button type="button" class="game-subtab active" data-game-mode="werewolf">狼人杀</button>
+        <button type="button" class="game-subtab" data-game-mode="clocktower">迷雾议会</button>
+        <button type="button" class="game-subtab" data-game-mode="undercover">谁是卧底</button>
+        <button type="button" class="game-subtab" data-game-mode="soup">海龟汤</button>
+        <button type="button" class="game-subtab" data-game-mode="leaderboard">战绩榜</button>
+      </nav>
+
       <main id="messages" class="messages" aria-live="polite"></main>
+
       <section id="composerDock" class="composer-dock">
-        <div id="summaryControls" class="summary-controls hidden"><span>汇总</span><select id="summaryProviderSelect" aria-label="汇总模型"></select><button id="summaryActionButton" class="secondary-button" type="button">汇总结论</button></div>
+        <div id="summaryControls" class="summary-controls hidden">
+          <span>评审模型</span>
+          <select id="summaryProviderSelect" aria-label="汇总与盲评模型"></select>
+          <button id="blindReviewActionButton" class="secondary-button" type="button" title="将各模型回答匿名打乱编号 A/B/C 进行客观打分挑刺">匿名盲评</button>
+          <button id="summaryActionButton" class="secondary-button" type="button">汇总结论</button>
+        </div>
         <div id="attachmentTray" class="attachment-tray hidden"></div>
         <div id="composer" class="composer">
           <input id="fileInput" type="file" multiple hidden />
@@ -40,11 +53,34 @@
           <button id="qaSendButton" class="primary-button send-button" aria-label="发送">发送</button>
           <button id="werewolfHumanSendButton" class="primary-button send-button hidden" aria-label="提交发言">提交</button>
           <button id="clocktowerHumanSendButton" class="primary-button send-button hidden" aria-label="提交行动">提交</button>
+          <button id="undercoverHumanSendButton" class="primary-button send-button hidden" aria-label="提交描述">提交</button>
+          <div id="soupHumanSendGroup" class="soup-human-send-group hidden">
+            <button id="soupAskButton" class="primary-button send-button" type="button">提问</button>
+            <button id="soupSolveButton" class="secondary-button" type="button" title="提交完整汤底还原">破案</button>
+          </div>
         </div>
         <div id="roundControls" class="round-controls hidden">
-          <label for="roundRange">轮数</label><input id="roundRange" type="range" min="1" max="8" step="1" value="2" />
-          <input id="roundNumber" class="round-number" type="number" min="1" max="99" step="1" value="2" inputmode="numeric" aria-label="循环轮数" />
-          <button id="roundActionButton" class="primary-button round-action">开始</button><span id="roundtableStatus" class="roundtable-status">待开始</span>
+          <div class="round-controls-main">
+            <label for="roundRange">轮数</label>
+            <input id="roundRange" type="range" min="1" max="8" step="1" value="2" />
+            <input id="roundNumber" class="round-number" type="number" min="1" max="99" step="1" value="2" inputmode="numeric" aria-label="循环轮数" />
+            <select id="checkpointModeSelect" class="checkpoint-select" aria-label="检查点策略" title="阶段检查点：自动暂停等待人工补充意见">
+              <option value="off">连续运行</option>
+              <option value="per_round">每轮拍板</option>
+              <option value="per_turn">每位拍板</option>
+            </select>
+            <button id="roundActionButton" class="primary-button round-action">开始</button>
+          </div>
+          <div class="round-controls-sub">
+            <div id="roundtableStyleWrap" class="roundtable-style-wrap hidden">
+              <label for="roundtableStyleSelect">赛制</label>
+              <select id="roundtableStyleSelect" class="checkpoint-select" aria-label="圆桌模式">
+                <option value="free">自由圆桌</option>
+                <option value="debate">正反辩论</option>
+              </select>
+            </div>
+            <span id="roundtableStatus" class="roundtable-status">待开始</span>
+          </div>
         </div>
         <div id="werewolfControls" class="werewolf-controls hidden">
           <button id="werewolfActionButton" class="primary-button">开始</button><span id="werewolfStatus" class="roundtable-status">待开始</span>
@@ -54,14 +90,37 @@
           <button id="clocktowerScriptButton" class="secondary-button">查看身份</button>
           <span id="clocktowerStatus" class="roundtable-status">待开始</span>
         </div>
+        <div id="undercoverControls" class="werewolf-controls hidden">
+          <button id="undercoverActionButton" class="primary-button">开始</button><span id="undercoverStatus" class="roundtable-status">待开始</span>
+        </div>
+        <div id="soupControls" class="werewolf-controls hidden">
+          <button id="soupActionButton" class="primary-button">开始</button><span id="soupStatus" class="roundtable-status">待开始</span>
+        </div>
       </section>
     </div>
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
     <div id="settingsOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-      <section class="drawer-panel"><header class="drawer-header"><div><h2 id="settingsTitle">设置</h2><p>分别选择各模式使用的模型，并配置游戏玩家。</p></div><button id="closeSettingsButton" class="icon-button" aria-label="关闭设置">×</button></header>
-        <div class="drawer-body"><section class="settings-section"><h3>回复调度</h3><label class="settings-note" for="replyAccelerationMode">后台策略</label><select id="replyAccelerationMode" class="acceleration-select"><option value="background_pump">后台脉冲（默认，不切页）</option><option value="smart_wake">智能唤醒（长时间无响应时短暂切页）</option><option value="foreground_rotate">前台轮播（自动跟随回复）</option></select><p class="settings-note">后台脉冲不切换用户标签；智能唤醒仅在持续无响应时尝试短暂唤醒；前台轮播会自动切换，但手动切换标签后停止本轮跟随。游戏后台页始终独立运行。</p></section><section class="settings-section"><h3>AI 对话</h3><p class="settings-note">可为每个模型选择预设，默认无预设；选择后下次发送即生效；每个模型的相同预设只注入一次，切换预设后会重新注入；若要清除旧预设在 AI 网页留下的上下文，请新建会话。预设可在顶部「预设管理」添加或编辑。</p><div id="qaProviderSettings" class="provider-grid"></div></section><section class="settings-section"><h3>AI 圆桌</h3><p class="settings-note">圆桌与专家团共享参与模型和发言顺序；专家下拉只在专家团模式生效。</p><div id="roundtableProviderSettings" class="provider-grid"></div></section><section class="settings-section"><h3>狼人杀</h3><p class="settings-note">每局 6–8 人，可从当前已接入模型中选择并调整 AI 座位顺序。勾选模型多于所需人数时按顺序取前 N 个。</p><div class="werewolf-setup-fields"><label>人数<select id="werewolfPlayerCount"><option value="6">6 人</option><option value="7">7 人</option><option value="8">8 人</option></select></label><label class="werewolf-human-toggle"><input id="werewolfIncludeHuman" type="checkbox" />我也参与</label><label>我的座位<select id="werewolfHumanSeat"><option value="0">随机</option></select></label></div><div id="werewolfProviderSettings" class="provider-grid"></div></section><section class="settings-section"><h3>迷雾议会</h3><p class="settings-note">沿用原版多身份推理玩法：6–8 人，支持推荐阵容或随机合法阵容。</p><div class="clocktower-setup-fields"><label>人数<select id="clocktowerPlayerCount"><option value="6">6 人</option><option value="7">7 人</option><option value="8">8 人</option></select></label><label>剧本<select id="clocktowerScript"><option value="trouble-brewing">经典身份剧本</option></select></label><label>组本<select id="clocktowerSetupMode"><option value="curated">推荐阵容</option><option value="random_legal">随机合法阵容</option></select></label><label class="clocktower-human-toggle"><input id="clocktowerIncludeHuman" type="checkbox" />我也参与</label><label>我的座位<select id="clocktowerHumanSeat"><option value="0">随机</option></select></label></div><div id="clocktowerProviderSettings" class="provider-grid"></div></section></div>
+      <section class="drawer-panel"><header class="drawer-header"><div><h2 id="settingsTitle">设置</h2><p>分别选择各模式使用的模型，并配置推理游戏参数。</p></div><button id="closeSettingsButton" class="icon-button" aria-label="关闭设置">×</button></header>
+        <div class="drawer-body">
+          <section class="settings-section">
+            <h3>回复调度与观战</h3>
+            <label class="settings-note" for="replyAccelerationMode">后台策略</label>
+            <select id="replyAccelerationMode" class="acceleration-select">
+              <option value="background_pump">后台脉冲（默认，不切页）</option>
+              <option value="smart_wake">智能唤醒（长时间无响应时短暂切页）</option>
+              <option value="foreground_rotate">前台轮播（自动跟随回复）</option>
+            </select>
+            <label class="werewolf-human-toggle" style="padding-top:8px"><input id="spectatorGodViewToggle" type="checkbox" />纯 AI 游戏默认开启「上帝观战视角」（真人参战局自动禁用）</label>
+          </section>
+          <section class="settings-section"><h3>AI 对话</h3><p class="settings-note">可为每个模型选择预设，默认无预设；相同预设在单会话仅注入一次。</p><div id="qaProviderSettings" class="provider-grid"></div></section>
+          <section class="settings-section"><h3>AI 圆桌 &amp; 专家团</h3><p class="settings-note">圆桌（含正反辩论）与专家团共享参与模型和发言顺序。</p><div id="roundtableProviderSettings" class="provider-grid"></div></section>
+          <section class="settings-section"><h3>狼人杀</h3><p class="settings-note">6–8 人隐藏身份推理，按勾选顺序取前 N 个模型。</p><div class="werewolf-setup-fields"><label>人数<select id="werewolfPlayerCount"><option value="6">6 人</option><option value="7">7 人</option><option value="8">8 人</option></select></label><label class="werewolf-human-toggle"><input id="werewolfIncludeHuman" type="checkbox" />我也参与</label><label>我的座位<select id="werewolfHumanSeat"><option value="0">随机</option></select></label></div><div id="werewolfProviderSettings" class="provider-grid"></div></section>
+          <section class="settings-section"><h3>迷雾议会</h3><p class="settings-note">6–8 人多身份推理，支持推荐阵容或随机合法阵容。</p><div class="clocktower-setup-fields"><label>人数<select id="clocktowerPlayerCount"><option value="6">6 人</option><option value="7">7 人</option><option value="8">8 人</option></select></label><label>剧本<select id="clocktowerScript"><option value="trouble-brewing">经典身份剧本</option></select></label><label>组本<select id="clocktowerSetupMode"><option value="curated">推荐阵容</option><option value="random_legal">随机合法阵容</option></select></label><label class="clocktower-human-toggle"><input id="clocktowerIncludeHuman" type="checkbox" />我也参与</label><label>我的座位<select id="clocktowerHumanSeat"><option value="0">随机</option></select></label></div><div id="clocktowerProviderSettings" class="provider-grid"></div></section>
+          <section class="settings-section"><h3>谁是卧底</h3><p class="settings-note">4–8 人短平快词汇推理，留空自定义词将从内置精选词库随机抽取。</p><div class="clocktower-setup-fields"><label>人数<select id="undercoverPlayerCount"><option value="4">4 人</option><option value="5">5 人</option><option value="6">6 人</option><option value="7">7 人</option><option value="8">8 人</option></select></label><label>卧底数<select id="undercoverCountSelect"><option value="1">1 名卧底</option><option value="2">2 名卧底（6人+）</option></select></label><label class="clocktower-human-toggle"><input id="undercoverIncludeHuman" type="checkbox" />我也参与</label><label>我的座位<select id="undercoverHumanSeat"><option value="0">随机</option></select></label><label>自定义平民词<input id="undercoverCustomCivilian" type="text" maxlength="20" placeholder="可选，如：牛奶" /></label><label>自定义卧底词<input id="undercoverCustomSpy" type="text" maxlength="20" placeholder="可选，如：豆浆" /></label></div><div id="undercoverProviderSettings" class="provider-grid"></div></section>
+          <section class="settings-section"><h3>AI 海龟汤</h3><p class="settings-note">1 名 AI 汤主 + 2–5 名侦探轮流提问还原真相。</p><div class="clocktower-setup-fields"><label>汤主模型<select id="soupHostProviderSelect"></select></label><label>侦探人数<select id="soupDetectiveCount"><option value="2">2 名侦探</option><option value="3">3 名侦探</option><option value="4">4 名侦探</option><option value="5">5 名侦探</option></select></label><label>题库选择<select id="soupPuzzleSelect"></select></label><label>最大提问数<input id="soupMaxQuestions" type="number" min="4" max="24" value="8" /></label><label class="clocktower-human-toggle"><input id="soupIncludeHuman" type="checkbox" />我也当侦探</label><label>我的侦探号<select id="soupHumanSeat"><option value="0">随机</option></select></label></div><div id="soupCustomFields" class="soup-custom-fields hidden"><input id="soupCustomSurface" type="text" placeholder="输入自定义汤面（公开谜面）…" /><textarea id="soupCustomTruth" rows="3" placeholder="输入自定义汤底（仅汤主可见的完整真相）…"></textarea></div><div id="soupProviderSettings" class="provider-grid"></div></section>
+        </div>
       </section>
     </div>
 
@@ -72,7 +131,7 @@
     </div>
 
     <div id="historyOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
-      <section class="drawer-panel history-panel"><header class="drawer-header"><div><h2 id="historyTitle">会话管理</h2></div><button id="closeHistoryButton" class="icon-button" aria-label="关闭会话管理">×</button></header><div id="historyBody" class="drawer-body history-body"></div></section>
+      <section class="drawer-panel history-panel"><header class="drawer-header"><div><h2 id="historyTitle">会话与对局管理</h2></div><button id="closeHistoryButton" class="icon-button" aria-label="关闭会话管理">×</button></header><div id="historyBody" class="drawer-body history-body"></div></section>
     </div>
 
     <div id="clocktowerScriptOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="clocktowerScriptTitle">

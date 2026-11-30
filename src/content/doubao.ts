@@ -225,7 +225,10 @@ async function monitorResponse(journal: OperationJournal, generation: number): P
     await waitForDomMutation(350);
   }
 
-  if (isCurrent(operationId, generation)) emitProviderEvent({ type: 'PROVIDER_ERROR', provider: PROVIDER, operationId, error: '豆包监听超时，未确认回复生成结束' });
+  if (isCurrent(operationId, generation)) {
+    await chrome.storage.local.remove(`${JOURNAL_PREFIX}${operationId}`).catch(() => undefined);
+    emitProviderEvent({ type: 'PROVIDER_ERROR', provider: PROVIDER, operationId, error: '豆包监听超时，未确认回复生成结束' });
+  }
 }
 
 async function submit(journal: OperationJournal, generation: number): Promise<void> {
@@ -324,11 +327,12 @@ async function submit(journal: OperationJournal, generation: number): Promise<vo
 }
 
 async function tryFinalize(operationId: string): Promise<boolean> {
-  if (activeOperationId !== operationId) return false;
+  if (activeOperationId && activeOperationId !== operationId) return false;
   const key = `${JOURNAL_PREFIX}${operationId}`;
   const saved = await chrome.storage.local.get(key);
   const journal = saved[key] as OperationJournal | undefined;
   if (!journal || journal.operationId !== operationId) return false;
+  activeOperationId = operationId;
   return recoverStableProviderReply({
     operationId, provider: PROVIDER,
     readSnapshot: () => {
@@ -379,6 +383,8 @@ async function cancel(operationId?: string): Promise<void> {
   if (operationId && activeOperationId && operationId !== activeOperationId) return;
   monitorAbort += 1;
   findCancelButton()?.click();
+  const targetId = operationId || activeOperationId;
+  if (targetId) await chrome.storage.local.remove(`${JOURNAL_PREFIX}${targetId}`).catch(() => undefined);
   activeOperationId = null;
 }
 

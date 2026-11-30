@@ -407,10 +407,15 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
         return true;
       }
       if (message?.type === "PROVIDER_CANCEL") {
-        if (message.operationId) privateGameOperations.delete(String(message.operationId));
-        options.cancel(message.operationId).then(() => {
-          endOperationKeepAlive(message.operationId);
-          operationPhases.delete(message.operationId);
+        const cancelOpId = message.operationId ? String(message.operationId) : void 0;
+        if (cancelOpId) privateGameOperations.delete(cancelOpId);
+        options.cancel(cancelOpId).then(async () => {
+          endOperationKeepAlive(cancelOpId);
+          if (cancelOpId) {
+            operationPhases.delete(cancelOpId);
+            terminalEvents.delete(cancelOpId);
+            await chrome.storage.local.remove([`${BASELINE_KEY_PREFIX}${cancelOpId}`, `${TERMINAL_KEY_PREFIX}${cancelOpId}`]).catch(() => void 0);
+          }
           sendResponse({ success: true });
         }).catch((error) => sendResponse({ success: false, error: error instanceof Error ? error.message : String(error) }));
         return true;
@@ -644,9 +649,10 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
     });
   }
   async function tryFinalize(operationId) {
-    if (activeOperationId !== operationId) return false;
+    if (activeOperationId && activeOperationId !== operationId) return false;
     const marker = await loadMarker(operationId);
     if (!marker) return false;
+    activeOperationId = operationId;
     return recoverStableProviderReply({
       operationId,
       provider: PROVIDER,

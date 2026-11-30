@@ -178,7 +178,7 @@ function addAutomaticNightInfo(game: ClocktowerGameSession, player: ClocktowerPl
   }
   if (role === 'undertaker') {
     if (!game.lastExecutedSeat) {
-      privateInfo(game, player.seat, '昨天天没有玩家因处决而死亡。');
+      privateInfo(game, player.seat, '昨天没有玩家因处决而死亡。');
       return true;
     }
     const target = playerAt(game, game.lastExecutedSeat);
@@ -303,6 +303,24 @@ function recomputeAboutToDie(game: ClocktowerGameSession): void {
 }
 
 function resolveVote(game: ClocktowerGameSession, nomination: ClocktowerNomination): void {
+  // Enforce Butler (侍从) voting restriction at tally time without interrogating
+  // or leaking role identity to the Master ahead of time.
+  const validVotes = nomination.votes.filter((voterSeat) => {
+    const voter = playerAt(game, voterSeat);
+    if (!voter || !functioning(game, voter, 'butler')) return true;
+    const master = game.currentButlerMasters[String(voterSeat)];
+    if (!master || nomination.votes.includes(master)) return true;
+    addClocktowerEvent(
+      game,
+      'vote',
+      `${voterSeat}号${clocktowerRoleById.butler.name}因主人 ${master}号 本轮未投票，其赞成票按规则不计入。`,
+      { type: 'storyteller' },
+      voterSeat,
+      { kind: 'butler_invalidated', nominationId: nomination.id, butlerSeat: voterSeat, masterSeat: master }
+    );
+    return false;
+  });
+  nomination.votes = validVotes;
   nomination.voteCount = nomination.votes.length;
   nomination.threshold = Math.ceil(alivePlayers(game).length / 2);
   nomination.qualifies = nomination.voteCount >= nomination.threshold;
@@ -326,7 +344,7 @@ function executeSeat(game: ClocktowerGameSession, seat: number, reason: string):
   markDead(game, seat, reason);
   game.lastExecutedSeat = seat;
   if (player.trueCharacter === 'saint' && !isImpaired(game, player)) {
-    setWinner(game, 'evil', '圣徒因处决而死亡。');
+    setWinner(game, 'evil', `${clocktowerRoleById.saint.name}因处决而死亡。`);
     return;
   }
   if (wasDemon) {
@@ -402,7 +420,7 @@ function applyAbilityAction(game: ClocktowerGameSession, player: ClocktowerPlaye
   }
   if (role === 'slayer' && targets[0]) {
     player.oncePerGameUsed.slayer = true;
-    publicEvent(game, 'ability', `${player.seat}号发动杀手能力，选择 ${targets[0]}号。`, player.seat);
+    publicEvent(game, 'ability', `${player.seat}号发动${clocktowerRoleById.slayer.name}能力，选择 ${targets[0]}号。`, player.seat);
     const target = playerAt(game, targets[0]);
     if (target && functioning(game, player, 'slayer') && resolveRegistration(game, target, `slayer:${player.seat}`).isDemon && target.alive) {
       const wasDemon = target.trueCharacter === 'imp';
@@ -542,10 +560,6 @@ function applyParsedAction(
     const nomination = currentNomination(game);
     if (!nomination) return;
     const yes = parsed.actionType === 'vote_yes';
-    if (String(pending.metadata?.mode) === 'butler_master_commit') {
-      (nomination.voteCommitments ??= {})[String(player.seat)] = yes;
-      return;
-    }
     recordPublicVote(game, nomination, player, yes);
   }
 }
@@ -660,7 +674,7 @@ function nextStep(game: ClocktowerGameSession): { pending?: ClocktowerPendingTur
       const result = prepareTurn(game, {
         seat,
         kind: 'ability',
-        instruction: '你可以选择现在发动一次杀手能力，也可以保留能力。',
+        instruction: `你可以选择现在发动一次${clocktowerRoleById.slayer.name}能力，也可以保留能力。`,
         expectedActions: ['slay', 'pass'],
         allowedTargets: game.players.map((item) => item.seat).filter((target) => target !== seat),
         minTargets: 0,
@@ -698,7 +712,7 @@ function nextStep(game: ClocktowerGameSession): { pending?: ClocktowerPendingTur
       return { changed: true };
     }
     const targets = game.players
-      .filter((item) => item.alive && item.seat !== seat && !game.nominatedToday.includes(item.seat))
+      .filter((item) => item.alive && !game.nominatedToday.includes(item.seat))
       .map((item) => item.seat);
     if (!targets.length) {
       game.nominationIndex = game.nominationQueue.length;
@@ -755,55 +769,14 @@ function nextStep(game: ClocktowerGameSession): { pending?: ClocktowerPendingTur
       game.cursor.index += 1;
       return { changed: true };
     }
-    const committed = (nomination.voteCommitments ??= {})[String(seat)];
-    if (committed !== undefined) {
-      recordPublicVote(game, nomination, player, committed);
-      return { changed: true };
-    }
-    if (effectiveRole(player) === 'butler' && functioning(game, player, 'butler')) {
-      const master = game.currentButlerMasters[String(player.seat)];
-      if (master) {
-        const masterIndex = game.cursor.queue.indexOf(master);
-        if (masterIndex >= 0 && masterIndex < game.cursor.index) {
-          if (!nomination.votes.includes(master)) {
-            recordPublicVote(game, nomination, player, false);
-            return { changed: true };
-          }
-        } else if (masterIndex > game.cursor.index) {
-          const masterCommitment = (nomination.voteCommitments ??= {})[String(master)];
-          if (masterCommitment === false) {
-            recordPublicVote(game, nomination, player, false);
-            return { changed: true };
-          }
-          if (masterCommitment === true) {
-            // The master has privately committed to vote yes. The Butler may
-            // now choose whether to vote; the master's own vote is only
-            // published when the public cursor reaches the master's seat.
-          } else {
-          const masterPlayer = playerAt(game, master);
-          if (!masterPlayer || (!masterPlayer.alive && !masterPlayer.deadVoteAvailable)) {
-            recordPublicVote(game, nomination, player, false);
-            return { changed: true };
-          }
-          const result = prepareTurn(game, {
-            seat: master,
-            kind: 'vote',
-            instruction: `为了结算 ${player.seat}号管家的投票资格，请提前确认你对 ${nomination.nomineeSeat}号 本轮是否举手。你的选择现在不会公开，轮到你的座位时才公开计票。`,
-            expectedActions: ['vote_yes', 'vote_no'],
-            minTargets: 0,
-            maxTargets: 0,
-            pureAction: true,
-            metadata: { nominationId: nomination.id, mode: 'butler_master_commit', butlerSeat: player.seat }
-          });
-          return result.type === 'ai' ? { pending: result.pending } : { waiting: true, changed: true };
-          }
-        }
-      }
-    }
+    const butlerMaster = effectiveRole(player) === 'butler' ? game.currentButlerMasters[String(player.seat)] : undefined;
+    const butlerNote = butlerMaster
+      ? `（提醒：你昨晚选择的主人是 ${butlerMaster}号；按${clocktowerRoleById.butler.name}规则，本轮结算时若主人未投票，你的赞成票将不计入。）`
+      : '';
     const result = prepareTurn(game, {
       seat,
       kind: 'vote',
-      instruction: `当前正在对 ${nomination.nomineeSeat}号 的提名公开投票。请选择投票或不投。`,
+      instruction: `当前正在对 ${nomination.nomineeSeat}号 的提名公开投票。请选择投票或不投。${butlerNote}`,
       expectedActions: ['vote_yes', 'vote_no'],
       minTargets: 0,
       maxTargets: 0,
@@ -823,7 +796,7 @@ function nextStep(game: ClocktowerGameSession): { pending?: ClocktowerPendingTur
   if (game.phase === 'day_end') {
     const mayor = game.players.find((player) => player.trueCharacter === 'mayor' && player.alive);
     if (!game.executedTodaySeat && alivePlayers(game).length === 3 && mayor && functioning(game, mayor, 'mayor')) {
-      setWinner(game, 'good', '仅三名玩家存活且今天无人被处决，市长能力令善良阵营获胜。');
+      setWinner(game, 'good', `仅三名玩家存活且今天无人被处决，${clocktowerRoleById.mayor.name}能力令善良阵营获胜。`);
       return { changed: true, waiting: true };
     }
     if (checkClocktowerWinner(game)) return { changed: true, waiting: true };
@@ -1173,6 +1146,17 @@ export function createClocktowerEngine(bridge: ClocktowerProviderBridge) {
       return true;
     }
     if (event.type === 'PROVIDER_RESPONSE_COMPLETED') {
+      if (event.tabId) {
+        await mutatePersistedState((next) => {
+          const current = gameById(next, game.id);
+          if (current.pendingTurn?.operationId !== pending.operationId) return;
+          current.bindings[pending.playerId] = {
+            provider: pending.provider,
+            tabId: event.tabId!,
+            conversationUrl: event.url || current.bindings[pending.playerId]?.conversationUrl
+          };
+        });
+      }
       const result = await completeTurn(game.id, pending, event.text ?? '');
       notify(game.id);
       if (result.retry) {
@@ -1193,17 +1177,6 @@ export function createClocktowerEngine(bridge: ClocktowerProviderBridge) {
       });
       notify(game.id);
       return true;
-    }
-    if (event.tabId) {
-      await mutatePersistedState((next) => {
-        const current = gameById(next, game.id);
-        if (current.pendingTurn?.operationId !== pending.operationId) return;
-        current.bindings[pending.playerId] = {
-          provider: pending.provider,
-          tabId: event.tabId!,
-          conversationUrl: event.url || current.bindings[pending.playerId]?.conversationUrl
-        };
-      });
     }
     return true;
   }

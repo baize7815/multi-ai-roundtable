@@ -1,12 +1,19 @@
 import type { WerewolfGameSession, WerewolfSetupSettings } from '../game/werewolf/types';
 import type { ClocktowerGameSession, ClocktowerSetupSettings } from '../game/clocktower/types';
+import type { UndercoverGameSession, UndercoverSetupSettings } from '../game/undercover/types';
+import type { SoupGameSession, SoupSetupSettings } from '../game/soup/types';
 
 export const PROVIDER_IDS = ['doubao', 'deepseek', 'kimi', 'qwen', 'zhipu', 'gpt', 'gemini', 'grok', 'wenxin', 'minimax'] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
 export type ConversationMode = 'qa' | 'roundtable' | 'expert';
-export type Mode = ConversationMode | 'werewolf' | 'clocktower';
+export type GameSubMode = 'werewolf' | 'clocktower' | 'undercover' | 'soup' | 'leaderboard';
+export type Mode = ConversationMode | GameSubMode;
 export type SequentialMode = 'roundtable' | 'expert';
+
+export type RoundtableStyle = 'free' | 'debate';
+export type DebateRole = 'pro' | 'con' | 'judge';
+export type CheckpointMode = 'off' | 'per_round' | 'per_turn';
 
 export interface AttachmentPayload {
   id: string;
@@ -26,7 +33,8 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   provider?: ProviderId;
-  kind?: 'summary';
+  kind?: 'summary' | 'blind_review';
+  blindMapping?: Record<string, ProviderId>;
   text: string;
   attachments?: Pick<AttachmentPayload, 'id' | 'name' | 'type' | 'size' | 'kind'>[];
   createdAt: number;
@@ -52,11 +60,15 @@ export type ReplyAccelerationMode = 'background_pump' | 'smart_wake' | 'foregrou
 export interface AppSettings {
   replyAcceleration?: boolean; // compatibility with older saved settings
   replyAccelerationMode?: ReplyAccelerationMode;
+  spectatorGodView?: boolean;
   qaProviders: ProviderId[];
   qaPresetByProvider: Partial<Record<ProviderId, string>>;
   roundtableProviders: ProviderId[];
   werewolfProviders: ProviderId[];
   clocktowerProviders: ProviderId[];
+  undercoverProviders: ProviderId[];
+  soupHostProvider: ProviderId;
+  soupProviders: ProviderId[];
   expertPresetByProvider: Partial<Record<ProviderId, string>>;
 }
 
@@ -87,6 +99,7 @@ export interface ProviderOperationState {
 
 export interface SequentialExecutionState {
   status: 'running' | 'paused';
+  pausedAtCheckpoint?: boolean;
   providers: ProviderId[];
   targetRounds: number;
   roundIndex: number;
@@ -106,6 +119,9 @@ export interface ConversationSession {
   bindings: Partial<Record<ProviderId, ProviderBinding>>;
   needsFreshConversations: boolean;
   rounds: number;
+  roundtableStyle?: RoundtableStyle;
+  debateRoles?: Partial<Record<ProviderId, DebateRole>>;
+  checkpointMode?: CheckpointMode;
   execution?: SequentialExecutionState;
   pendingOperations?: Record<string, ProviderOperationState>;
   qaPresetAssignments?: Partial<Record<ProviderId, ExpertAssignmentSnapshot>>;
@@ -116,6 +132,7 @@ export interface ConversationSession {
 
 export interface PersistedState {
   activeMode: Mode;
+  lastGameMode?: GameSubMode;
   settings: AppSettings;
   expertPresets: ExpertPreset[];
   conversations: ConversationSession[];
@@ -126,6 +143,12 @@ export interface PersistedState {
   clocktowerGames: ClocktowerGameSession[];
   activeClocktowerGameId?: string;
   clocktowerSetup: ClocktowerSetupSettings;
+  undercoverGames: UndercoverGameSession[];
+  activeUndercoverGameId?: string;
+  undercoverSetup: UndercoverSetupSettings;
+  soupGames: SoupGameSession[];
+  activeSoupGameId?: string;
+  soupSetup: SoupSetupSettings;
 }
 
 export type ProviderEventType =

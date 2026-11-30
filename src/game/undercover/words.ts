@@ -1,0 +1,32 @@
+import type { UndercoverWordPair } from './types';
+
+export const UNDERCOVER_WORD_PAIRS: UndercoverWordPair[] = [
+  { id: 'uc-01', category: '饮品', civilianWord: '牛奶', undercoverWord: '豆浆' },
+  { id: 'uc-02', category: '美食', civilianWord: '火锅', undercoverWord: '麻辣烫' },
+  { id: 'uc-03', category: '美食', civilianWord: '饺子', undercoverWord: '馄饨' },
+  { id: 'uc-04', category: '出行', civilianWord: '摩托车', undercoverWord: '电动车' },
+  { id: 'uc-05', category: '美妆', civilianWord: '口红', undercoverWord: '润唇膏' },
+  { id: 'uc-06', category: '乐器', civilianWord: '吉他', undercoverWord: '尤克里里' },
+  { id: 'uc-07', category: '场所', civilianWord: '图书馆', undercoverWord: '书店' },
+  { id: 'uc-08', category: '社交', civilianWord: '微信', undercoverWord: 'QQ' },
+  { id: 'uc-09', category: '曲艺', civilianWord: '相声', undercoverWord: '小品' },
+  { id: 'uc-10', category: '设施', civilianWord: '直梯', undercoverWord: '扶梯' },
+  { id: 'uc-11', category: '职业', civilianWord: '侦探', undercoverWord: '警察' },
+  { id: 'uc-12', category: '日常', civilianWord: '眼镜', undercoverWord: '隐形眼镜' },
+  { id: 'uc-13', category: '家居', civilianWord: '枕头', undercoverWord: '抱枕' },
+  { id: 'uc-14', category: '职业', civilianWord: '保安', undercoverWord: '保镖' },
+  { id: 'uc-15', category: '海洋', civilianWord: '鲸鱼', undercoverWord: '鲨鱼' },
+  { id: 'uc-16', category: '蔬菜', civilianWord: '白菜', undercoverWord: '生菜' },
+  { id: 'uc-17', category: '美食', civilianWord: '粉丝', undercoverWord: '米线' },
+  { id: 'uc-18', category: '奇幻', civilianWord: '魔术师', undercoverWord: '巫师' },
+  { id: 'uc-19', category: '文具', civilianWord: '钢笔', undercoverWord: '圆珠笔' },
+  { id: 'uc-20', category: '零食', civilianWord: '泡泡糖', undercoverWord: '口香糖' },
+  { id: 'uc-21', category: '自然', civilianWord: '蝴蝶', undercoverWord: '蜜蜂' },
+  { id: 'uc-22', category: '游乐', civilianWord: '过山车', undercoverWord: '海盗船' },
+  { id: 'uc-23', category: '花卉', civilianWord: '玫瑰', undercoverWord: '月季' },
+  { id: 'uc-24', category: '职业', civilianWord: '宇航员', undercoverWord: '飞行员' },
+  { id: 'uc-25', category: '快餐', civilianWord: '汉堡', undercoverWord: '三明治' },
+  { id: 'uc-26', category: '早餐', civilianWord: '油条', undercoverWord: '麻花' },
+  { id: 'uc-27', category: '物品', civilianWord: '风筝', undercoverWord: '气球' },
+  { id: 'uc-28', category: '调味', civilianWord: '辣椒', undercoverWord: '芥末' }
+];

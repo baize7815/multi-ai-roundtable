@@ -4116,7 +4116,7 @@ var PROVIDERS = [
     label: "\u8C46\u5305",
     enabled: true,
     homeUrl: "https://www.doubao.com/chat",
-    urlPatterns: ["https://www.doubao.com/chat*"],
+    urlPatterns: ["https://www.doubao.com/chat*", "https://www.doubao.com/*"],
     colorClass: "provider-doubao",
     capabilities: { text: true, images: true, attachments: true, cancel: true }
   },
@@ -4219,14 +4219,19 @@ var STORAGE_KEY = "multiAiRoundtableStateV2";
 var LEGACY_STORAGE_KEY = "multiAiRoundtableStateV1";
 var DEFAULT_STATE = {
   activeMode: "qa",
+  lastGameMode: "werewolf",
   settings: {
     replyAcceleration: true,
     replyAccelerationMode: "background_pump",
+    spectatorGodView: false,
     qaProviders: ["doubao", "deepseek"],
     qaPresetByProvider: {},
     roundtableProviders: ["doubao", "deepseek"],
     werewolfProviders: ["doubao", "deepseek", "kimi", "qwen", "zhipu", "gpt", "gemini", "grok"],
     clocktowerProviders: ["doubao", "deepseek", "kimi", "qwen", "zhipu", "gpt", "gemini", "grok"],
+    undercoverProviders: ["doubao", "deepseek", "kimi", "qwen", "zhipu", "gpt"],
+    soupHostProvider: "deepseek",
+    soupProviders: ["doubao", "kimi", "qwen"],
     expertPresetByProvider: {}
   },
   expertPresets: structuredClone(BUILTIN_EXPERT_PRESETS),
@@ -4248,6 +4253,24 @@ var DEFAULT_STATE = {
     humanSeat: 0,
     scriptId: "trouble-brewing",
     setupMode: "curated"
+  },
+  undercoverGames: [],
+  undercoverSetup: {
+    playerCount: 5,
+    providerIds: ["doubao", "deepseek", "kimi", "qwen", "zhipu"],
+    includeHuman: false,
+    humanSeat: 0,
+    undercoverCount: 1
+  },
+  soupGames: [],
+  soupSetup: {
+    detectiveCount: 3,
+    hostProviderId: "deepseek",
+    detectiveProviderIds: ["doubao", "kimi", "qwen"],
+    includeHuman: false,
+    humanSeat: 0,
+    maxQuestions: 8,
+    puzzleId: "random"
   }
 };
 function createConversationSession(mode) {
@@ -4262,6 +4285,8 @@ function createConversationSession(mode) {
     bindings: {},
     needsFreshConversations: true,
     rounds: 2,
+    roundtableStyle: "free",
+    checkpointMode: "off",
     expertInitializedProviders: []
   };
 }
@@ -4285,24 +4310,54 @@ function migrateLegacy(legacy) {
   );
   const expert = createConversationSession("expert");
   return {
+    ...structuredClone(DEFAULT_STATE),
     activeMode: legacy.activeMode ?? "qa",
     settings: {
-      replyAcceleration: true,
-      replyAccelerationMode: "background_pump",
+      ...structuredClone(DEFAULT_STATE.settings),
       qaProviders: legacy.settings?.qaProviders ?? DEFAULT_STATE.settings.qaProviders,
-      qaPresetByProvider: {},
-      roundtableProviders: legacy.settings?.roundtableProviders ?? DEFAULT_STATE.settings.roundtableProviders,
-      werewolfProviders: DEFAULT_STATE.settings.werewolfProviders,
-      clocktowerProviders: DEFAULT_STATE.settings.clocktowerProviders,
-      expertPresetByProvider: {}
+      roundtableProviders: legacy.settings?.roundtableProviders ?? DEFAULT_STATE.settings.roundtableProviders
     },
-    expertPresets: structuredClone(BUILTIN_EXPERT_PRESETS),
     conversations: [qa, roundtable, expert],
-    activeConversationIds: { qa: qa.id, roundtable: roundtable.id, expert: expert.id },
-    werewolfGames: [],
-    werewolfSetup: structuredClone(DEFAULT_STATE.werewolfSetup),
-    clocktowerGames: [],
-    clocktowerSetup: structuredClone(DEFAULT_STATE.clocktowerSetup)
+    activeConversationIds: { qa: qa.id, roundtable: roundtable.id, expert: expert.id }
+  };
+}
+function normalizeLoadedState(stored) {
+  const activeMode = stored.activeMode === "fog_council" ? "clocktower" : stored.activeMode ?? "qa";
+  const legacyDisabledAcceleration = stored.settings?.replyAcceleration === false && !stored.settings?.replyAccelerationMode;
+  return {
+    ...DEFAULT_STATE,
+    ...stored,
+    activeMode,
+    lastGameMode: stored.lastGameMode ?? (activeMode === "werewolf" || activeMode === "clocktower" || activeMode === "undercover" || activeMode === "soup" || activeMode === "leaderboard" ? activeMode : "werewolf"),
+    settings: {
+      replyAcceleration: stored.settings?.replyAcceleration ?? true,
+      replyAccelerationMode: legacyDisabledAcceleration ? "background_pump" : stored.settings?.replyAccelerationMode ?? "background_pump",
+      spectatorGodView: stored.settings?.spectatorGodView ?? false,
+      qaProviders: stored.settings?.qaProviders ?? DEFAULT_STATE.settings.qaProviders,
+      qaPresetByProvider: stored.settings?.qaPresetByProvider ?? {},
+      roundtableProviders: stored.settings?.roundtableProviders ?? DEFAULT_STATE.settings.roundtableProviders,
+      werewolfProviders: stored.settings?.werewolfProviders ?? DEFAULT_STATE.settings.werewolfProviders,
+      clocktowerProviders: stored.settings?.clocktowerProviders ?? DEFAULT_STATE.settings.clocktowerProviders,
+      undercoverProviders: stored.settings?.undercoverProviders ?? DEFAULT_STATE.settings.undercoverProviders,
+      soupHostProvider: stored.settings?.soupHostProvider ?? DEFAULT_STATE.settings.soupHostProvider,
+      soupProviders: stored.settings?.soupProviders ?? DEFAULT_STATE.settings.soupProviders,
+      expertPresetByProvider: stored.settings?.expertPresetByProvider ?? {}
+    },
+    expertPresets: stored.expertPresets ?? structuredClone(BUILTIN_EXPERT_PRESETS),
+    conversations: stored.conversations ?? [],
+    activeConversationIds: stored.activeConversationIds ?? {},
+    werewolfGames: stored.werewolfGames ?? [],
+    activeWerewolfGameId: stored.activeWerewolfGameId,
+    werewolfSetup: stored.werewolfSetup ?? structuredClone(DEFAULT_STATE.werewolfSetup),
+    clocktowerGames: stored.clocktowerGames ?? [],
+    activeClocktowerGameId: stored.activeClocktowerGameId,
+    clocktowerSetup: stored.clocktowerSetup ?? structuredClone(DEFAULT_STATE.clocktowerSetup),
+    undercoverGames: stored.undercoverGames ?? [],
+    activeUndercoverGameId: stored.activeUndercoverGameId,
+    undercoverSetup: stored.undercoverSetup ?? structuredClone(DEFAULT_STATE.undercoverSetup),
+    soupGames: stored.soupGames ?? [],
+    activeSoupGameId: stored.activeSoupGameId,
+    soupSetup: stored.soupSetup ?? structuredClone(DEFAULT_STATE.soupSetup)
   };
 }
 async function loadState() {
@@ -4312,32 +4367,7 @@ async function loadState() {
     const legacy = result[LEGACY_STORAGE_KEY];
     return legacy ? migrateLegacy(legacy) : structuredClone(DEFAULT_STATE);
   }
-  return {
-    ...DEFAULT_STATE,
-    ...stored,
-    // The public 0.2.0 build used a different experimental game mode ID.
-    // Do not let its saved tab selection break the restored local game UI.
-    activeMode: stored.activeMode === "fog_council" ? "clocktower" : stored.activeMode ?? "qa",
-    settings: {
-      replyAcceleration: stored.settings?.replyAcceleration ?? true,
-      replyAccelerationMode: stored.settings?.replyAccelerationMode ?? "background_pump",
-      qaProviders: stored.settings?.qaProviders ?? DEFAULT_STATE.settings.qaProviders,
-      qaPresetByProvider: stored.settings?.qaPresetByProvider ?? {},
-      roundtableProviders: stored.settings?.roundtableProviders ?? DEFAULT_STATE.settings.roundtableProviders,
-      werewolfProviders: stored.settings?.werewolfProviders ?? DEFAULT_STATE.settings.werewolfProviders,
-      clocktowerProviders: stored.settings?.clocktowerProviders ?? DEFAULT_STATE.settings.clocktowerProviders,
-      expertPresetByProvider: stored.settings?.expertPresetByProvider ?? {}
-    },
-    expertPresets: stored.expertPresets ?? [],
-    conversations: stored.conversations ?? [],
-    activeConversationIds: stored.activeConversationIds ?? {},
-    werewolfGames: stored.werewolfGames ?? [],
-    activeWerewolfGameId: stored.activeWerewolfGameId,
-    werewolfSetup: stored.werewolfSetup ?? structuredClone(DEFAULT_STATE.werewolfSetup),
-    clocktowerGames: stored.clocktowerGames ?? [],
-    activeClocktowerGameId: stored.activeClocktowerGameId,
-    clocktowerSetup: stored.clocktowerSetup ?? structuredClone(DEFAULT_STATE.clocktowerSetup)
-  };
+  return normalizeLoadedState(stored);
 }
 
 // src/sidepanel/expert-transfer.ts
@@ -4535,6 +4565,22 @@ async function downloadExpertPresetsJson(config) {
   }
 }
 
+// src/background/state-store.ts
+var mutationTail = Promise.resolve();
+
+// src/background/orchestrator.ts
+function resolveDebateRole(session, provider, providers) {
+  const explicit = session.debateRoles?.[provider];
+  if (explicit) return explicit;
+  const index = providers.indexOf(provider);
+  if (index < 0) return "pro";
+  if (providers.length >= 3 && index === providers.length - 1) return "judge";
+  return index % 2 === 0 ? "pro" : "con";
+}
+function debateRoleLabel(role2) {
+  return role2 === "pro" ? "\u6B63\u65B9" : role2 === "con" ? "\u53CD\u65B9" : "\u72EC\u7ACB\u88C1\u5224";
+}
+
 // src/game/werewolf/rules.ts
 var zeroRoles = () => ({ wolf: 0, villager: 0, seer: 0, witch: 0, hunter: 0 });
 function rules(playerCount, roleCounts) {
@@ -4589,9 +4635,10 @@ function canSeeVisibility(game, visibility, viewerSeat, revealAll = false) {
 function visibleEvents(game, viewerSeat, revealAll = false) {
   return game.events.filter((event) => canSeeVisibility(game, event.visibility, viewerSeat, revealAll));
 }
-function humanVisibleEvents(game) {
+function humanVisibleEvents(game, spectatorGodView = false) {
   const human = game.players.find((player) => player.controller === "human");
-  return visibleEvents(game, human?.seat, game.status === "ended");
+  const revealAll = game.status === "ended" || !human && spectatorGodView;
+  return visibleEvents(game, human?.seat, revealAll);
 }
 
 // src/game/clocktower/scripts.ts
@@ -4664,6 +4711,718 @@ function publiclyAlive(game, player) {
   return player.alive || game.pendingNightDeaths.includes(player.seat);
 }
 
+// src/game/clocktower/context.ts
+function clocktowerViewerEvents(game, spectatorGodView = false) {
+  const human = game.players.find((player) => player.controller === "human");
+  const revealAll = game.status === "ended" || !human && spectatorGodView;
+  if (revealAll) return game.events;
+  return game.events.filter((event) => {
+    if (event.visibility.type === "public") return true;
+    if (event.visibility.type === "post_game") return game.status === "ended";
+    if (event.visibility.type === "private") return Boolean(human && event.visibility.seats.includes(human.seat));
+    return false;
+  });
+}
+
+// src/game/soup/puzzles.ts
+var BUILTIN_SOUP_PUZZLES = [
+  {
+    id: "soup-01",
+    title: "\u534A\u6839\u706B\u67F4",
+    difficulty: "easy",
+    surface: "\u6C99\u6F20\u4E2D\u592E\u53D1\u73B0\u4E00\u540D\u65C5\u4EBA\u5012\u5728\u6C99\u5730\u4E0A\u6B7B\u53BB\uFF0C\u8EAB\u8FB9\u6CA1\u6709\u811A\u5370\uFF0C\u624B\u91CC\u7D27\u7D27\u6525\u7740\u534A\u6839\u706B\u67F4\u3002\u8BF7\u95EE\u53D1\u751F\u4E86\u4EC0\u4E48\uFF1F",
+    truth: "\u65C5\u4EBA\u539F\u672C\u548C\u51E0\u540D\u540C\u4F34\u4E58\u5750\u70ED\u6C14\u7403\u8DE8\u8D8A\u6C99\u6F20\u3002\u70ED\u6C14\u7403\u7A81\u53D1\u6F0F\u6C14\u4E0B\u5760\uFF0C\u629B\u7A7A\u6240\u6709\u884C\u674E\u540E\u4ECD\u8D85\u91CD\u4E00\u4EBA\uFF0C\u4F17\u4EBA\u51B3\u5B9A\u62BD\u7B7E\uFF08\u628A\u4E00\u6839\u706B\u67F4\u63B0\u65AD\uFF0C\u62BD\u5230\u534A\u6839\u77ED\u706B\u67F4\u7684\u4EBA\u8DF3\u4E0B\u727A\u7272\u4EE5\u4FDD\u5168\u5176\u4ED6\u4EBA\uFF09\u3002\u4ED6\u4E0D\u5E78\u62BD\u4E2D\u4E86\u90A3\u534A\u6839\u77ED\u706B\u67F4\uFF0C\u4ECE\u9AD8\u7A7A\u8DF3\u4E0B\u8EAB\u4EA1\uFF0C\u6240\u4EE5\u5468\u56F4\u6CA1\u6709\u811A\u5370\u3002",
+    keyClues: ["\u4E58\u5750\u70ED\u6C14\u7403/\u98DE\u884C\u5668", "\u8D85\u91CD/\u6545\u969C\u4E0B\u5760", "\u62BD\u7B7E\u51B3\u5B9A\u8C01\u8DF3\u4E0B\u727A\u7272"]
+  },
+  {
+    id: "soup-02",
+    title: "\u9152\u5427\u91CC\u7684\u4E00\u676F\u6C34",
+    difficulty: "easy",
+    surface: "\u4E00\u540D\u7537\u5B50\u8D70\u8FDB\u9152\u5427\u5411\u9152\u4FDD\u8981\u4E00\u676F\u6C34\u3002\u9152\u4FDD\u7A81\u7136\u4ECE\u67DC\u53F0\u4E0B\u638F\u51FA\u4E00\u628A\u730E\u67AA\u5BF9\u51C6\u4E86\u4ED6\u3002\u7537\u5B50\u6123\u4E86\u4E00\u4E0B\uFF0C\u7ADF\u7136\u5FAE\u7B11\u7740\u8BF4\u201C\u8C22\u8C22\u201D\uFF0C\u7136\u540E\u8F6C\u8EAB\u79BB\u5F00\u4E86\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u7537\u5B50\u662F\u56E0\u4E3A\u4E25\u91CD\u6253\u55DD\u4E0D\u6B62\u624D\u8D70\u8FDB\u9152\u5427\u60F3\u559D\u6C34\u6B62\u55DD\u3002\u9152\u4FDD\u542C\u51FA\u4E86\u4ED6\u6253\u55DD\uFF0C\u51B3\u5B9A\u7528\u7A81\u7136\u60CA\u5413\u7684\u65B9\u6CD5\u5E2E\u4ED6\u6CBB\u597D\u6253\u55DD\uFF0C\u4E8E\u662F\u638F\u51FA\uFF08\u672A\u4E0A\u819B\u7684\uFF09\u730E\u67AA\u5413\u4E86\u4ED6\u4E00\u8DF3\u3002\u7537\u5B50\u7684\u6253\u55DD\u77AC\u95F4\u505C\u4E86\uFF0C\u4E0D\u518D\u9700\u8981\u6C34\uFF0C\u4FBF\u9053\u8C22\u79BB\u5F00\u3002",
+    keyClues: ["\u7537\u5B50\u5728\u6253\u55DD", "\u9152\u4FDD\u7528\u60CA\u5413\u5E2E\u4ED6\u6B62\u55DD", "\u6253\u55DD\u6CBB\u597D\u4E86\u6240\u4EE5\u4E0D\u9700\u8981\u6C34\u5E76\u9053\u8C22"]
+  },
+  {
+    id: "soup-03",
+    title: "\u96A7\u9053\u91CC\u7684\u7EDD\u671B",
+    difficulty: "medium",
+    surface: "\u4E00\u540D\u7537\u5B50\u5750\u706B\u8F66\u7ECF\u8FC7\u4E00\u6761\u6F06\u9ED1\u7684\u96A7\u9053\uFF0C\u706B\u8F66\u521A\u9A76\u51FA\u96A7\u9053\uFF0C\u4EBA\u4EEC\u5374\u53D1\u73B0\u4ED6\u5DF2\u7ECF\u5D29\u6E83\u7EDD\u671B\u4E86\u3002\u5982\u679C\u4ED6\u5F53\u65F6\u5750\u5728\u9760\u8FC7\u9053\u800C\u4E0D\u662F\u9760\u7A97\uFF0C\u4E5F\u8BB8\u60B2\u5267\u5C31\u4E0D\u4F1A\u90A3\u4E48\u5FEB\u53D1\u751F\u3002\u5230\u5E95\u600E\u4E48\u56DE\u4E8B\uFF1F",
+    truth: "\u7537\u5B50\u539F\u672C\u53CC\u76EE\u5931\u660E\u591A\u5E74\uFF0C\u521A\u5728\u5927\u57CE\u5E02\u505A\u5B8C\u9AD8\u6602\u7684\u590D\u660E\u624B\u672F\u62C6\u4E0B\u7EB1\u5E03\u5750\u706B\u8F66\u56DE\u5BB6\u3002\u4ED6\u521A\u7741\u773C\u91CD\u89C1\u5149\u660E\u6CA1\u591A\u4E45\uFF0C\u706B\u8F66\u7A81\u7136\u9A76\u5165\u5B8C\u5168\u6F06\u9ED1\u7684\u96A7\u9053\uFF0C\u5468\u56F4\u8FD8\u6CA1\u6765\u5F97\u53CA\u5F00\u706F\uFF0C\u4ED6\u6CA1\u610F\u8BC6\u5230\u662F\u8FDB\u4E86\u96A7\u9053\uFF0C\u8BEF\u4EE5\u4E3A\u624B\u672F\u5931\u8D25\u81EA\u5DF1\u518D\u6B21\u6C38\u4E45\u5931\u660E\u4E86\uFF0C\u56E0\u800C\u77AC\u95F4\u7CBE\u795E\u5D29\u6E83\u3002",
+    keyClues: ["\u539F\u672C\u662F\u76F2\u4EBA", "\u521A\u505A\u5B8C\u590D\u660E\u773C\u79D1\u624B\u672F", "\u706B\u8F66\u8FDB\u96A7\u9053\u53D8\u9ED1\u8BEF\u4EE5\u4E3A\u518D\u6B21\u5931\u660E"]
+  },
+  {
+    id: "soup-04",
+    title: "\u968F\u624B\u5173\u706F",
+    difficulty: "easy",
+    surface: "\u8001\u5F20\u7761\u89C9\u524D\u50CF\u5F80\u5E38\u4E00\u6837\u968F\u624B\u5173\u6389\u4E86\u623F\u95F4\u91CC\u7684\u706F\u3002\u7B2C\u4E8C\u5929\u65E9\u4E0A\u4ED6\u6253\u5F00\u6536\u97F3\u673A\u542C\u65B0\u95FB\uFF0C\u77AC\u95F4\u762B\u5750\u5728\u5730\u4E0A\u6094\u6068\u4E07\u5206\u3002\u53D1\u751F\u4E86\u4EC0\u4E48\uFF1F",
+    truth: "\u8001\u5F20\u662F\u6D77\u8FB9\u706F\u5854\u7684\u5B88\u5854\u4EBA\u3002\u90A3\u4E00\u665A\u6D77\u4E0A\u8D77\u4E86\u5927\u96FE\uFF0C\u4ED6\u5728\u79BB\u5F00\u503C\u73ED\u5BA4\u53BB\u7761\u89C9\u65F6\u4E60\u60EF\u6027\u5730\u987A\u624B\u628A\u706F\u5854\u7684\u4E3B\u7167\u660E\u5F00\u5173\u4E5F\u5173\u6389\u4E86\uFF0C\u5BFC\u81F4\u591C\u822A\u5BA2\u8F6E\u5931\u53BB\u822A\u6807\u89E6\u7901\u9047\u96BE\u3002",
+    keyClues: ["\u8EAB\u4EFD\u662F\u706F\u5854\u770B\u5B88\u5458", "\u5173\u6389\u7684\u662F\u706F\u5854\u4FE1\u53F7\u706F", "\u5BFC\u81F4\u591C\u95F4\u8239\u53EA\u89E6\u7901\u4E8B\u6545"]
+  },
+  {
+    id: "soup-05",
+    title: "\u5348\u591C\u65E0\u58F0\u7535\u8BDD",
+    difficulty: "medium",
+    surface: "\u51FA\u5DEE\u4F4F\u9152\u5E97\u7684\u674E\u5148\u751F\u51CC\u6668\u4E24\u70B9\u62E8\u901A\u4E86\u9694\u58C1\u623F\u95F4\u7684\u7535\u8BDD\uFF0C\u7B49\u5BF9\u65B9\u63A5\u8D77\u5582\u4E86\u4E00\u58F0\u540E\uFF0C\u674E\u5148\u751F\u4E00\u53E5\u8BDD\u6CA1\u8BF4\u5C31\u76F4\u63A5\u6302\u65AD\uFF0C\u7136\u540E\u5FC3\u6EE1\u610F\u8DB3\u5730\u7761\u7740\u4E86\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u9152\u5E97\u9694\u97F3\u5F88\u5DEE\uFF0C\u9694\u58C1\u623F\u5BA2\u9707\u8033\u6B32\u804B\u7684\u547C\u565C\u58F0\u5435\u5F97\u674E\u5148\u751F\u5F7B\u591C\u96BE\u7720\u3002\u674E\u5148\u751F\u6253\u8FC7\u53BB\u628A\u9694\u58C1\u623F\u5BA2\u5435\u9192\uFF0C\u8D81\u5BF9\u65B9\u521A\u9192\u8FD8\u6CA1\u91CD\u65B0\u6253\u547C\u565C\u7684\u5B89\u9759\u7A7A\u6863\uFF0C\u81EA\u5DF1\u62A2\u5148\u5165\u7761\u4E86\u3002",
+    keyClues: ["\u9694\u58C1\u6253\u547C\u565C\u592A\u5435", "\u9152\u5E97\u9694\u97F3\u5DEE\u7761\u4E0D\u7740", "\u6253\u7535\u8BDD\u628A\u5BF9\u65B9\u53EB\u9192\u4E2D\u65AD\u547C\u565C\u58F0\u4EE5\u4FBF\u81EA\u5DF1\u5148\u7761\u7740"]
+  },
+  {
+    id: "soup-06",
+    title: "\u96E8\u591C\u7684\u51B0\u5757",
+    difficulty: "medium",
+    surface: "\u5BC6\u95ED\u7684\u4E66\u623F\u91CC\u53D1\u73B0\u4E00\u4EBA\u60AC\u6881\u8EAB\u4EA1\uFF0C\u811A\u4E0B\u79BB\u5730\u534A\u7C73\uFF0C\u623F\u95F4\u91CC\u6CA1\u6709\u4EFB\u4F55\u51F3\u5B50\u6216\u7BB1\u5B50\uFF0C\u53EA\u6709\u5730\u677F\u4E0A\u6709\u4E00\u5927\u6EE9\u6E05\u6C34\u3002\u4ED6\u662F\u600E\u4E48\u4E0A\u53BB\u7684\uFF1F",
+    truth: "\u4ED6\u642C\u6765\u4E86\u4E00\u5927\u5757\u575A\u56FA\u7684\u539A\u51B0\u5757\u57AB\u5728\u811A\u4E0B\u5B8C\u6210\u60AC\u6881\uFF0C\u968F\u7740\u65F6\u95F4\u63A8\u79FB\uFF0C\u811A\u4E0B\u7684\u51B0\u5757\u5B8C\u5168\u878D\u5316\u6210\u4E86\u4E00\u6EE9\u6C34\uFF0C\u6240\u4EE5\u73B0\u573A\u627E\u4E0D\u5230\u57AB\u811A\u7269\u3002",
+    keyClues: ["\u8E29\u5728\u539A\u51B0\u5757\u4E0A", "\u51B0\u5757\u878D\u5316\u6210\u4E86\u5730\u677F\u4E0A\u7684\u6C34"]
+  },
+  {
+    id: "soup-07",
+    title: "\u8349\u5730\u4E0A\u7684\u91CD\u80CC\u5305",
+    difficulty: "easy",
+    surface: "\u7A7A\u65F7\u7684\u7267\u573A\u8349\u5730\u4E0A\u8EBA\u7740\u4E00\u540D\u8EAB\u4EA1\u7684\u6781\u9650\u8FD0\u52A8\u7231\u597D\u8005\uFF0C\u80CC\u4E0A\u80CC\u7740\u4E00\u4E2A\u9F13\u9F13\u56CA\u56CA\u3001\u5B8C\u597D\u65E0\u635F\u5374\u4ECE\u672A\u6253\u5F00\u8FC7\u7684\u80CC\u5305\u3002\u53D1\u751F\u4E86\u4EC0\u4E48\uFF1F",
+    truth: "\u4ED6\u80CC\u7740\u7684\u4E0D\u662F\u666E\u901A\u65C5\u884C\u5305\uFF0C\u800C\u662F\u8DF3\u4F1E\u7528\u7684\u964D\u843D\u4F1E\u5305\u3002\u4ED6\u5728\u9AD8\u7A7A\u8DF3\u4F1E\u65F6\u4E3B\u4F1E\u548C\u5907\u7528\u4F1E\u673A\u5173\u5361\u6B7B\u672A\u80FD\u6253\u5F00\uFF0C\u76F4\u63A5\u5760\u843D\u5230\u7267\u573A\u4E0A\u3002",
+    keyClues: ["\u80CC\u5305\u5176\u5B9E\u662F\u964D\u843D\u4F1E", "\u8DF3\u4F1E\u65F6\u964D\u843D\u4F1E\u6CA1\u6709\u6253\u5F00\u5760\u843D"]
+  },
+  {
+    id: "soup-08",
+    title: "\u6C89\u9ED8\u7684\u76EE\u51FB\u8005",
+    difficulty: "hard",
+    surface: "\u73E0\u5B9D\u6536\u85CF\u5BB6\u5728\u5BB6\u4E2D\u88AB\u76D7\uFF0C\u5C0F\u5077\u5728\u6F06\u9ED1\u7684\u5BA2\u5385\u91CC\u542C\u5230\u9ED1\u6697\u4E2D\u6709\u4EBA\u53CD\u590D\u51B7\u51B7\u5730\u8BF4\uFF1A\u201C\u6211\u770B\u89C1\u4F60\u4E86\uFF0C\u5927\u536B\u3002\u201D\u5C0F\u5077\u5413\u5F97\u56DB\u5904\u641C\u5BFB\u5374\u6CA1\u627E\u5230\u534A\u4E2A\u4EBA\u5F71\uFF0C\u6700\u7EC8\u4ED3\u7687\u9003\u8D70\u3002\u8BF4\u8BDD\u7684\u662F\u8C01\uFF0C\u4E3A\u4EC0\u4E48\u53EB\u5927\u536B\uFF1F",
+    truth: "\u8BF4\u8BDD\u7684\u662F\u6536\u85CF\u5BB6\u517B\u5728\u7B3C\u5B50\u91CC\u7684\u9E66\u9E49\u3002\u800C\u201C\u5927\u536B\u201D\u5E76\u4E0D\u662F\u5C0F\u5077\u7684\u540D\u5B57\uFF0C\u800C\u662F\u90A3\u53EA\u9E66\u9E49\u81EA\u5DF1\u7684\u540D\u5B57\uFF08\u4E3B\u4EBA\u5E73\u65F6\u5E38\u5BF9\u9E66\u9E49\u8BF4\u201C\u6211\u770B\u89C1\u4F60\u4E86\uFF0C\u5927\u536B\u201D\uFF09\uFF0C\u505A\u8D3C\u5FC3\u865A\u7684\u5C0F\u5077\u5728\u9ED1\u6697\u4E2D\u8BEF\u4EE5\u4E3A\u6697\u5904\u6709\u4EBA\u8BC6\u7834\u4E86\u81EA\u5DF1\u3002",
+    keyClues: ["\u8BF4\u8BDD\u7684\u662F\u4E00\u53EA\u9E66\u9E49", "\u5927\u536B\u662F\u9E66\u9E49\u7684\u540D\u5B57\u800C\u975E\u5C0F\u5077\u540D\u5B57", "\u9ED1\u6697\u4E2D\u5C0F\u5077\u8BEF\u4EE5\u4E3A\u88AB\u771F\u4EBA\u53D1\u73B0"]
+  },
+  {
+    id: "soup-09",
+    title: "\u5947\u602A\u7684\u7535\u68AF\u4E60\u60EF",
+    difficulty: "easy",
+    surface: "\u4F4F\u5728 20 \u697C\u7684\u5C0F\u6797\u6BCF\u5929\u65E9\u4E0A\u51FA\u95E8\u90FD\u76F4\u63A5\u5750\u7535\u68AF\u4ECE 20 \u697C\u4E0B\u5230 1 \u697C\uFF1B\u4F46\u665A\u4E0A\u56DE\u5BB6\u65F6\uFF0C\u9664\u975E\u4E0B\u96E8\u5929\u6216\u8005\u7535\u68AF\u91CC\u6709\u522B\u4EBA\uFF0C\u5426\u5219\u4ED6\u603B\u662F\u5750\u5230 12 \u697C\u5C31\u51FA\u7535\u68AF\uFF0C\u518D\u722C 8 \u5C42\u697C\u68AF\u56DE\u5BB6\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5C0F\u6797\u8EAB\u6750\u975E\u5E38\u77EE\u5C0F\uFF08\u6216\u662F\u4E2A\u5E74\u5E7C\u7684\u5C0F\u5B69\uFF09\uFF0C\u591F\u4E0D\u5230\u7535\u68AF\u9AD8\u5904\u7684 20 \u697C\u6309\u94AE\uFF0C\u6700\u9AD8\u53EA\u80FD\u6309\u5230 12 \u697C\uFF1B\u65E9\u4E0A 1 \u697C\u6309\u94AE\u5728\u6700\u5E95\u4E0B\u4ED6\u591F\u5F97\u7740\uFF0C\u4E0B\u96E8\u5929\u4ED6\u624B\u91CC\u5E26\u4E86\u957F\u67C4\u96E8\u4F1E\u53EF\u4EE5\u6345\u5230 20 \u697C\u6309\u94AE\uFF0C\u6709\u522B\u4EBA\u540C\u4E58\u65F6\u5219\u53EF\u4EE5\u8BF7\u522B\u4EBA\u5E2E\u5FD9\u6309\u3002",
+    keyClues: ["\u8EAB\u9AD8\u592A\u77EE/\u662F\u5C0F\u5B69\u591F\u4E0D\u5230\u9AD8\u5904\u6309\u94AE", "1\u697C\u6309\u94AE\u5728\u6700\u4E0B\u65B9\u80FD\u6309\u5230", "\u4E0B\u96E8\u5929\u7528\u96E8\u4F1E\u5E2E\u5FD9\u6309\u6216\u8BF7\u540C\u4E58\u4EBA\u4EE3\u6309"]
+  },
+  {
+    id: "soup-10",
+    title: "\u5E86\u529F\u5BB4\u4E0A\u7684\u5C16\u53EB",
+    difficulty: "hard",
+    surface: "\u6D77\u96BE\u83B7\u6551\u534A\u5E74\u540E\uFF0C\u8239\u5458\u5C0F\u9648\u5728\u4E00\u5BB6\u9AD8\u7EA7\u6D77\u9C9C\u9910\u5385\u5403\u5230\u4E00\u9053\u62DB\u724C\u201C\u6D77\u9E25\u8089\u6C64\u201D\uFF0C\u521A\u5C1D\u4E86\u4E00\u53E3\uFF0C\u4ED6\u7A81\u7136\u8138\u8272\u60E8\u767D\u51B2\u51FA\u9910\u5385\u5927\u54ED\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u534A\u5E74\u524D\u6D77\u96BE\u6F02\u6D41\u5728\u6551\u751F\u8247\u4E0A\u65AD\u7CAE\u65F6\uFF0C\u4E00\u4F4D\u865A\u5F31\u7684\u540C\u4F34\u5728\u591C\u91CC\u9012\u7ED9\u4ED6\u4E00\u7897\u8089\u6C64\uFF0C\u9A97\u4ED6\u8BF4\u81EA\u5DF1\u6293\u5230\u4E86\u4E00\u53EA\u6D77\u9E25\u7096\u4E86\u6C64\u8BA9\u4ED6\u6D3B\u4E0B\u53BB\uFF0C\u968F\u540E\u90A3\u4F4D\u540C\u4F34\u4FBF\u56E0\u4F24\u91CD\u53BB\u4E16\u4E86\u3002\u5982\u4ECA\u5C0F\u9648\u7B2C\u4E00\u6B21\u5403\u5230\u771F\u6B63\u7684\u6D77\u9E25\u8089\uFF0C\u53D1\u73B0\u5473\u9053\u4E0E\u5F53\u5E74\u5B8C\u5168\u4E0D\u540C\uFF0C\u8FD9\u624D\u610F\u8BC6\u5230\u5F53\u5E74\u540C\u4F34\u662F\u7528\u81EA\u5DF1\u7684\u8840\u8089\u6551\u6D3B\u4E86\u4ED6\u3002",
+    keyClues: ["\u6D77\u96BE\u6F02\u6D41\u65AD\u7CAE\u65F6\u540C\u4F34\u66FE\u7ED9\u4ED6\u5403\u6240\u8C13\u7684\u6D77\u9E25\u8089", "\u5982\u4ECA\u5403\u5230\u771F\u6D77\u9E25\u8089\u53D1\u73B0\u5473\u9053\u5B8C\u5168\u4E0D\u540C", "\u610F\u8BC6\u5230\u5F53\u5E74\u540C\u4F34\u727A\u7272\u81EA\u5DF1\u6551\u4E86\u4ED6"]
+  }
+];
+
+// src/shared/leaderboard.ts
+function emptyEntry(provider) {
+  return {
+    provider,
+    label: providerById[provider]?.label ?? provider,
+    played: 0,
+    wins: 0,
+    winRate: 0,
+    deceptionPlayed: 0,
+    deceptionWins: 0,
+    deductionPlayed: 0,
+    deductionWins: 0,
+    survived: 0,
+    survivalTotal: 0,
+    byGame: {
+      werewolf: { played: 0, wins: 0 },
+      clocktower: { played: 0, wins: 0 },
+      undercover: { played: 0, wins: 0 },
+      soup: { played: 0, wins: 0 }
+    }
+  };
+}
+function computeProviderLeaderboard(state2, filter = "all") {
+  const map = /* @__PURE__ */ new Map();
+  for (const p of PROVIDERS) map.set(p.id, emptyEntry(p.id));
+  let totalFinishedGames = 0;
+  if (filter === "all" || filter === "werewolf") {
+    for (const game of state2.werewolfGames ?? []) {
+      if (game.status !== "ended" || !game.winner) continue;
+      totalFinishedGames += 1;
+      for (const player of game.players) {
+        if (player.controller !== "ai" || !player.providerId) continue;
+        const entry = map.get(player.providerId);
+        if (!entry) continue;
+        const won = player.faction === game.winner;
+        const isDeception = player.faction === "wolf";
+        entry.played += 1;
+        entry.byGame.werewolf.played += 1;
+        if (won) {
+          entry.wins += 1;
+          entry.byGame.werewolf.wins += 1;
+        }
+        if (isDeception) {
+          entry.deceptionPlayed += 1;
+          if (won) entry.deceptionWins += 1;
+        } else {
+          entry.deductionPlayed += 1;
+          if (won) entry.deductionWins += 1;
+        }
+        entry.survivalTotal += 1;
+        if (player.lifeState === "alive") entry.survived += 1;
+      }
+    }
+  }
+  if (filter === "all" || filter === "clocktower") {
+    for (const game of state2.clocktowerGames ?? []) {
+      if (game.status !== "ended" || !game.winner) continue;
+      totalFinishedGames += 1;
+      for (const player of game.players) {
+        if (player.controller !== "ai" || !player.providerId) continue;
+        const entry = map.get(player.providerId);
+        if (!entry) continue;
+        const won = player.alignment === game.winner;
+        const isDeception = player.alignment === "evil";
+        entry.played += 1;
+        entry.byGame.clocktower.played += 1;
+        if (won) {
+          entry.wins += 1;
+          entry.byGame.clocktower.wins += 1;
+        }
+        if (isDeception) {
+          entry.deceptionPlayed += 1;
+          if (won) entry.deceptionWins += 1;
+        } else {
+          entry.deductionPlayed += 1;
+          if (won) entry.deductionWins += 1;
+        }
+        entry.survivalTotal += 1;
+        if (player.alive) entry.survived += 1;
+      }
+    }
+  }
+  if (filter === "all" || filter === "undercover") {
+    for (const game of state2.undercoverGames ?? []) {
+      if (game.status !== "ended" || !game.winner) continue;
+      totalFinishedGames += 1;
+      for (const player of game.players) {
+        if (player.controller !== "ai" || !player.providerId) continue;
+        const entry = map.get(player.providerId);
+        if (!entry) continue;
+        const won = player.role === game.winner;
+        const isDeception = player.role === "undercover";
+        entry.played += 1;
+        entry.byGame.undercover.played += 1;
+        if (won) {
+          entry.wins += 1;
+          entry.byGame.undercover.wins += 1;
+        }
+        if (isDeception) {
+          entry.deceptionPlayed += 1;
+          if (won) entry.deceptionWins += 1;
+        } else {
+          entry.deductionPlayed += 1;
+          if (won) entry.deductionWins += 1;
+        }
+        entry.survivalTotal += 1;
+        if (player.alive) entry.survived += 1;
+      }
+    }
+  }
+  if (filter === "all" || filter === "soup") {
+    for (const game of state2.soupGames ?? []) {
+      if (game.status !== "ended" || !game.winner) continue;
+      totalFinishedGames += 1;
+      for (const participant of game.participants) {
+        if (participant.controller !== "ai" || !participant.providerId) continue;
+        const entry = map.get(participant.providerId);
+        if (!entry) continue;
+        const isHost = participant.role === "host";
+        const won = isHost && game.winner === "host" || !isHost && game.winner === "detectives";
+        entry.played += 1;
+        entry.byGame.soup.played += 1;
+        if (won) {
+          entry.wins += 1;
+          entry.byGame.soup.wins += 1;
+        }
+        if (isHost) {
+          entry.deceptionPlayed += 1;
+          if (won) entry.deceptionWins += 1;
+        } else {
+          entry.deductionPlayed += 1;
+          if (won) entry.deductionWins += 1;
+        }
+      }
+    }
+  }
+  const entries2 = [...map.values()].map((entry) => ({
+    ...entry,
+    winRate: entry.played > 0 ? Math.round(entry.wins / entry.played * 1e3) / 10 : 0
+  })).filter((entry) => entry.played > 0).sort((a, b) => b.winRate - a.winRate || b.wins - a.wins || b.played - a.played);
+  return { filter, totalFinishedGames, entries: entries2 };
+}
+function leaderboardToMarkdown(summary) {
+  const filterLabels = {
+    all: "\u5168\u90E8\u63A8\u7406\u6E38\u620F",
+    werewolf: "\u72FC\u4EBA\u6740",
+    clocktower: "\u8FF7\u96FE\u8BAE\u4F1A",
+    undercover: "\u8C01\u662F\u5367\u5E95",
+    soup: "AI \u6D77\u9F9F\u6C64"
+  };
+  const lines = [
+    `# AI \u6A21\u578B\u6218\u7EE9\u6392\u884C\u699C\uFF08${filterLabels[summary.filter]}\uFF09`,
+    "",
+    `- \u7EDF\u8BA1\u5B8C\u8D5B\u603B\u5C40\u6570\uFF1A${summary.totalFinishedGames} \u5C40`,
+    `- \u5BFC\u51FA\u65F6\u95F4\uFF1A${(/* @__PURE__ */ new Date()).toLocaleString("zh-CN", { hour12: false })}`,
+    "",
+    "| \u6392\u540D | \u6A21\u578B | \u80DC\u7387 | \u80DC/\u603B\u573A | \u6F5C\u4F0F/\u5B88\u6C64\u80DC\u7387 | \u63A8\u7406/\u597D\u4EBA\u80DC\u7387 | \u5B58\u6D3B\u7387 |",
+    "| :---: | :--- | :---: | :---: | :---: | :---: | :---: |"
+  ];
+  summary.entries.forEach((item, index) => {
+    const decRate = item.deceptionPlayed ? `${Math.round(item.deceptionWins / item.deceptionPlayed * 100)}% (${item.deceptionWins}/${item.deceptionPlayed})` : "-";
+    const dedRate = item.deductionPlayed ? `${Math.round(item.deductionWins / item.deductionPlayed * 100)}% (${item.deductionWins}/${item.deductionPlayed})` : "-";
+    const survRate = item.survivalTotal ? `${Math.round(item.survived / item.survivalTotal * 100)}%` : "-";
+    lines.push(`| ${index + 1} | ${item.label} | **${item.winRate.toFixed(1)}%** | ${item.wins}/${item.played} | ${decRate} | ${dedRate} | ${survRate} |`);
+  });
+  return lines.join("\n") + "\n";
+}
+
+// src/sidepanel/leaderboard-view.ts
+function renderLeaderboardView(options2) {
+  const { container, state: state2, filter, onFilterChange, providerIconUrl: providerIconUrl2, onToast } = options2;
+  container.replaceChildren();
+  const panel = document.createElement("section");
+  panel.className = "leaderboard-panel";
+  const toolbar = document.createElement("div");
+  toolbar.className = "leaderboard-toolbar";
+  const filters = document.createElement("div");
+  filters.className = "leaderboard-filters";
+  const filterItems = [
+    ["all", "\u5168\u90E8"],
+    ["werewolf", "\u72FC\u4EBA\u6740"],
+    ["clocktower", "\u8FF7\u96FE\u8BAE\u4F1A"],
+    ["undercover", "\u8C01\u662F\u5367\u5E95"],
+    ["soup", "\u6D77\u9F9F\u6C64"]
+  ];
+  for (const [value, label] of filterItems) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `game-subtab ${filter === value ? "active" : ""}`;
+    btn.textContent = label;
+    btn.addEventListener("click", () => onFilterChange(value));
+    filters.append(btn);
+  }
+  const summary = computeProviderLeaderboard(state2, filter);
+  const exportBtn = document.createElement("button");
+  exportBtn.type = "button";
+  exportBtn.className = "secondary-button";
+  exportBtn.textContent = "\u5BFC\u51FA\u6218\u7EE9";
+  exportBtn.disabled = summary.entries.length === 0;
+  exportBtn.addEventListener("click", () => {
+    const md = leaderboardToMarkdown(summary);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `ai-roundtable-leaderboard-${filter}-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.md`;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1e3);
+    onToast("\u5DF2\u5BFC\u51FA AI \u6218\u7EE9\u6392\u884C\u699C Markdown");
+  });
+  toolbar.append(filters, exportBtn);
+  panel.append(toolbar);
+  const hero = document.createElement("div");
+  hero.className = "werewolf-hero";
+  const heroTitle = document.createElement("div");
+  heroTitle.className = "werewolf-hero-title";
+  const hSpan = document.createElement("span");
+  hSpan.textContent = "\u{1F3C6} AI \u6A21\u578B\u793E\u4EA4\u63A8\u7406\u6218\u7EE9\u699C";
+  const countSpan = document.createElement("span");
+  countSpan.style.fontSize = "11px";
+  countSpan.style.color = "var(--muted)";
+  countSpan.textContent = `\u7D2F\u8BA1\u5B8C\u8D5B ${summary.totalFinishedGames} \u5C40`;
+  heroTitle.append(hSpan, countSpan);
+  const sub = document.createElement("div");
+  sub.className = "werewolf-hero-sub";
+  sub.textContent = "\u81EA\u52A8\u6C47\u603B\u672C\u5730\u5DF2\u5B8C\u7ED3\u7684\u72FC\u4EBA\u6740\u3001\u8FF7\u96FE\u8BAE\u4F1A\u3001\u8C01\u662F\u5367\u5E95\u4E0E\u6D77\u9F9F\u6C64\u5BF9\u5C40\uFF0C\u533A\u5206\u6F5C\u4F0F\u4F2A\u88C5\u4E0E\u597D\u4EBA\u63A8\u7406\u8868\u73B0\u3002";
+  hero.append(heroTitle, sub);
+  panel.append(hero);
+  if (!summary.entries.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "\u5F53\u524D\u5206\u7C7B\u4E0B\u8FD8\u6CA1\u6709\u5DF2\u5B8C\u7ED3\u7684\u5BF9\u5C40\u8BB0\u5F55\u3002\u5148\u5F00\u4E00\u5C40 AI \u5BF9\u6218\u6765\u770B\u770B\u8C01\u662F\u6700\u5F3A\u620F\u7CBE\u5427\uFF01";
+    panel.append(empty);
+    container.append(panel);
+    return;
+  }
+  summary.entries.forEach((entry, idx) => {
+    const card = document.createElement("article");
+    card.className = "leaderboard-card";
+    const head = document.createElement("div");
+    head.className = "leaderboard-card-head";
+    const rank = document.createElement("span");
+    rank.className = `leaderboard-rank ${idx < 3 ? `top-${idx + 1}` : ""}`;
+    rank.textContent = String(idx + 1);
+    const avatar = document.createElement("img");
+    avatar.className = "provider-avatar";
+    avatar.src = providerIconUrl2(entry.provider);
+    avatar.alt = "";
+    const name = document.createElement("strong");
+    name.textContent = entry.label;
+    const gamesBadge = document.createElement("span");
+    gamesBadge.style.fontSize = "11px";
+    gamesBadge.style.color = "var(--muted)";
+    gamesBadge.textContent = `${entry.wins}\u80DC / ${entry.played}\u573A`;
+    const rate = document.createElement("span");
+    rate.className = "leaderboard-rate";
+    rate.textContent = `${entry.winRate.toFixed(1)}%`;
+    head.append(rank, avatar, name, gamesBadge, rate);
+    const bar = document.createElement("div");
+    bar.className = "leaderboard-bar";
+    const fill = document.createElement("span");
+    fill.style.width = `${Math.max(4, Math.min(100, entry.winRate))}%`;
+    bar.append(fill);
+    const metrics = document.createElement("div");
+    metrics.className = "leaderboard-metrics";
+    const decText = entry.deceptionPlayed ? `\u6F5C\u4F0F/\u5B88\u6C64\uFF1A${Math.round(entry.deceptionWins / entry.deceptionPlayed * 100)}% (${entry.deceptionWins}/${entry.deceptionPlayed})` : "\u6F5C\u4F0F/\u5B88\u6C64\uFF1A-";
+    const dedText = entry.deductionPlayed ? `\u597D\u4EBA/\u63A8\u7406\uFF1A${Math.round(entry.deductionWins / entry.deductionPlayed * 100)}% (${entry.deductionWins}/${entry.deductionPlayed})` : "\u597D\u4EBA/\u63A8\u7406\uFF1A-";
+    const survText = entry.survivalTotal ? `\u7EC8\u5C40\u5B58\u6D3B\u7387\uFF1A${Math.round(entry.survived / entry.survivalTotal * 100)}%` : "";
+    for (const text2 of [decText, dedText, survText].filter(Boolean)) {
+      const m = document.createElement("span");
+      m.textContent = text2;
+      metrics.append(m);
+    }
+    card.append(head, bar, metrics);
+    panel.append(card);
+  });
+  container.append(panel);
+}
+
+// src/game/undercover/core.ts
+function undercoverViewerEvents(game, spectatorGodView = false) {
+  const human = game.players.find((p) => p.controller === "human");
+  const revealAll = game.status === "ended" || !human && spectatorGodView;
+  return game.events.filter((event) => {
+    if (revealAll) return true;
+    if (event.visibility.type === "public") return true;
+    if (event.visibility.type === "private") return Boolean(human && event.visibility.seat === human.seat);
+    return false;
+  });
+}
+
+// src/game/soup/core.ts
+var SOUP_VERDICT_LABELS = {
+  yes: "\u662F",
+  no: "\u4E0D\u662F",
+  both: "\u662F\u4E5F\u4E0D\u662F",
+  irrelevant: "\u65E0\u5173",
+  solved: "\u7834\u6848\u6210\u529F"
+};
+function soupViewerEvents(game, spectatorGodView = false) {
+  const hasHuman = game.participants.some((p) => p.controller === "human");
+  const revealHost = game.status === "ended" || !hasHuman && spectatorGodView;
+  return game.events.filter((event) => revealHost || event.visibility.type === "public");
+}
+
+// src/sidepanel/extra-games-view.ts
+function undercoverStatusLabel(game) {
+  if (game.status === "ended") return game.winner === "civilian" ? "\u5E73\u6C11\u9635\u8425\u83B7\u80DC" : "\u5367\u5E95\u9635\u8425\u83B7\u80DC";
+  if (game.status === "paused") return "\u5DF2\u6682\u505C";
+  if (game.status === "error") return "\u5F02\u5E38\u6682\u505C";
+  if (game.status === "waiting_human") return "\u7B49\u5F85\u4F60\u7684\u884C\u52A8";
+  const phaseMap = {
+    setup: "\u51C6\u5907\u4E2D",
+    describe: `\u7B2C ${game.round} \u8F6E \xB7 \u8F6E\u6D41\u63CF\u8FF0`,
+    vote: `\u7B2C ${game.round} \u8F6E \xB7 \u6295\u7968\u6307\u8BA4`,
+    tiebreak_describe: `\u7B2C ${game.round} \u8F6E \xB7 \u5E73\u7968\u52A0\u8D5B\u63CF\u8FF0`,
+    tiebreak_vote: `\u7B2C ${game.round} \u8F6E \xB7 \u5E73\u7968\u91CD\u6295`,
+    exile_resolution: "\u6DD8\u6C70\u7ED3\u7B97",
+    win_check: "\u80DC\u8D1F\u5224\u5B9A",
+    ended: "\u5DF2\u7ED3\u675F"
+  };
+  return phaseMap[game.phase] ?? game.phase;
+}
+function soupStatusLabel(game) {
+  if (game.status === "ended") return game.winner === "detectives" ? "\u4FA6\u63A2\u56E2\u7834\u6848\u83B7\u80DC" : "\u6C64\u4E3B\u5B88\u6C64\u83B7\u80DC";
+  if (game.status === "paused") return "\u5DF2\u6682\u505C";
+  if (game.status === "error") return "\u5F02\u5E38\u6682\u505C";
+  if (game.status === "waiting_human") return "\u7B49\u5F85\u4F60\u63D0\u95EE/\u7834\u6848";
+  const map = {
+    setup: "\u51C6\u5907\u4E2D",
+    question: `\u63D0\u95EE\u63A8\u7406\uFF08${game.questionsAsked}/${game.maxQuestions}\uFF09`,
+    host_judge: `\u6C64\u4E3B\u88C1\u5B9A\u4E2D\uFF08${game.questionsAsked}/${game.maxQuestions}\uFF09`,
+    final_solve: "\u6700\u7EC8\u7834\u6848\u9648\u8FF0",
+    final_judge: "\u6C64\u4E3B\u7EC8\u5C40\u5BA1\u5224",
+    ended: "\u5DF2\u7ED3\u675F"
+  };
+  return map[game.phase] ?? game.phase;
+}
+function renderUndercoverGameView(container, game, state2, helpers, onSubmitVote) {
+  container.replaceChildren();
+  const dashboard = document.createElement("section");
+  dashboard.className = "werewolf-dashboard";
+  const human = game.players.find((p) => p.controller === "human");
+  const godView = !human && Boolean(state2.settings.spectatorGodView) && game.status !== "ended";
+  const revealIdentities = game.status === "ended" || godView;
+  const hero = document.createElement("div");
+  hero.className = "werewolf-hero";
+  const heroTitle = document.createElement("div");
+  heroTitle.className = "werewolf-hero-title";
+  const title = document.createElement("span");
+  title.textContent = game.title;
+  const status = document.createElement("span");
+  status.textContent = undercoverStatusLabel(game);
+  status.style.fontSize = "10px";
+  status.style.color = game.status === "error" || game.status === "paused" ? "var(--danger)" : "var(--muted)";
+  heroTitle.append(title, status);
+  const sub = document.createElement("div");
+  sub.className = "werewolf-hero-sub";
+  const subText = document.createElement("span");
+  subText.textContent = `${game.players.length} \u4EBA\u5C40 \xB7 \u7C7B\u522B\uFF1A${game.wordPair.category} \xB7 \u7B2C ${game.round}/${game.maxRounds} \u8F6E`;
+  sub.append(subText);
+  const specBtn = helpers.createSpectatorToggle(Boolean(human), game.status === "ended");
+  if (specBtn) sub.append(specBtn);
+  hero.append(heroTitle, sub);
+  dashboard.append(hero);
+  if (human) {
+    const card = document.createElement("div");
+    card.className = "werewolf-role-private";
+    card.textContent = `\u4F60\u662F ${human.seat}\u53F7 \xB7 \u4F60\u7684\u79D8\u5BC6\u8BCD\u8BED\u662F\uFF1A\u300C${human.word}\u300D${game.status === "ended" ? `\uFF08\u771F\u5B9E\u8EAB\u4EFD\uFF1A${human.role === "undercover" ? "\u5367\u5E95" : "\u5E73\u6C11"}\uFF09` : "\uFF08\u4F60\u4E0D\u77E5\u9053\u81EA\u5DF1\u662F\u5E73\u6C11\u8FD8\u662F\u5367\u5E95\uFF0C\u8BF7\u4ED4\u7EC6\u542C\u4ED6\u4EBA\u63CF\u8FF0\uFF01\uFF09"}`;
+    dashboard.append(card);
+  } else if (revealIdentities) {
+    const card = document.createElement("div");
+    card.className = "werewolf-role-private";
+    card.textContent = `\u3010\u8BCD\u724C\u603B\u89C8\u3011\u5E73\u6C11\u8BCD\uFF1A\u300C${game.wordPair.civilianWord}\u300D \xB7 \u5367\u5E95\u8BCD\uFF1A\u300C${game.wordPair.undercoverWord}\u300D`;
+    dashboard.append(card);
+  }
+  const seats = document.createElement("div");
+  seats.className = "werewolf-seat-grid";
+  for (const player of [...game.players].sort((a, b) => a.seat - b.seat)) {
+    const seat = document.createElement("div");
+    seat.className = `werewolf-seat ${player.alive ? "" : "dead"} ${player.controller === "human" ? "human" : ""}`;
+    if (player.providerId) {
+      const avatar = document.createElement("img");
+      avatar.src = helpers.providerIconUrl(player.providerId);
+      avatar.alt = "";
+      seat.append(avatar);
+    } else {
+      const humanAvatar = document.createElement("div");
+      humanAvatar.textContent = "\u4F60";
+      humanAvatar.style.fontWeight = "650";
+      seat.append(humanAvatar);
+    }
+    const name = document.createElement("strong");
+    name.textContent = `${player.seat}\u53F7 \xB7 ${player.controller === "human" ? "\u4F60" : helpers.providerLabel(player.providerId)}`;
+    const roleSpan = document.createElement("span");
+    if (revealIdentities) {
+      roleSpan.textContent = `${player.role === "undercover" ? "\u5367\u5E95" : "\u5E73\u6C11"} \xB7 ${player.word}`;
+    } else if (!player.alive) {
+      roleSpan.textContent = `\u5DF2\u6DD8\u6C70(${player.role === "undercover" ? "\u5367\u5E95" : "\u5E73\u6C11"})`;
+    } else {
+      roleSpan.textContent = player.controller === "human" ? `\u8BCD:${player.word}` : "\u8EAB\u4EFD\u9690\u85CF";
+    }
+    seat.append(name, roleSpan);
+    seats.append(seat);
+  }
+  dashboard.append(seats);
+  const events = document.createElement("div");
+  events.className = "werewolf-events";
+  for (const event of undercoverViewerEvents(game, godView)) {
+    if (!event.content || event.type === "phase") continue;
+    const row = document.createElement("article");
+    const author = event.authorSeat ? game.players.find((p) => p.seat === event.authorSeat) : void 0;
+    row.className = `werewolf-event ${author?.providerId ? providerById[author.providerId].colorClass : ""}`;
+    const meta = document.createElement("div");
+    meta.className = "werewolf-event-meta";
+    meta.textContent = event.authorSeat ? `${event.authorSeat}\u53F7 \xB7 ${author?.controller === "human" ? "\u4F60" : helpers.providerLabel(author?.providerId)}` : "\u4E3B\u6301\u4EBA";
+    const body = document.createElement("div");
+    body.className = "werewolf-event-body";
+    body.innerHTML = helpers.renderMarkdown(event.content);
+    helpers.decorateRenderedMarkdown(body);
+    row.append(meta, body);
+    if (author?.controller === "ai") row.append(helpers.createReplyActions(event.content));
+    events.append(row);
+  }
+  dashboard.append(events);
+  if (game.pendingTurn) {
+    const thinking = document.createElement("div");
+    thinking.className = "werewolf-thinking";
+    const progress = game.pendingTurn.phase === "preparing" ? "\u6B63\u5728\u53D1\u9001\u63D0\u793A" : game.pendingTurn.responseStartedAt ? "\u6B63\u5728\u751F\u6210" : "\u7B49\u5F85\u7F51\u9875\u54CD\u5E94";
+    thinking.textContent = `${game.pendingTurn.seat}\u53F7 \xB7 ${helpers.providerLabel(game.pendingTurn.provider)} \u6B63\u5728${game.pendingTurn.kind === "vote" ? "\u6295\u7968" : "\u6784\u601D\u63CF\u8FF0"}\u2026 \xB7 ${progress}`;
+    dashboard.append(thinking);
+  }
+  if ((game.status === "paused" || game.status === "error") && game.lastError) {
+    const fail = document.createElement("div");
+    fail.className = "werewolf-thinking";
+    fail.style.color = "var(--danger)";
+    fail.textContent = helpers.privateGameErrorSummary(game.lastError);
+    dashboard.append(fail);
+  }
+  if (game.pendingHumanAction && game.pendingHumanAction.expectedActions.length > 0) {
+    const panel = document.createElement("div");
+    panel.className = "werewolf-human-actions";
+    const intro = document.createElement("div");
+    intro.style.width = "100%";
+    intro.style.fontSize = "11px";
+    intro.style.color = "var(--muted)";
+    intro.textContent = "\u8BF7\u9009\u62E9\u4F60\u6000\u7591\u662F\u5367\u5E95\u7684\u73A9\u5BB6\u5EA7\u4F4D\uFF1A";
+    panel.append(intro);
+    for (const target of game.pendingHumanAction.allowedTargets) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "werewolf-target-button";
+      btn.textContent = `\u6295\u7ED9 ${target}\u53F7`;
+      btn.addEventListener("click", () => onSubmitVote("vote", target));
+      panel.append(btn);
+    }
+    dashboard.append(panel);
+  }
+  container.append(dashboard);
+}
+function renderSoupGameView(container, game, state2, helpers) {
+  container.replaceChildren();
+  const dashboard = document.createElement("section");
+  dashboard.className = "werewolf-dashboard";
+  const human = game.participants.find((p) => p.controller === "human");
+  const godView = !human && Boolean(state2.settings.spectatorGodView) && game.status !== "ended";
+  const hero = document.createElement("div");
+  hero.className = "werewolf-hero";
+  const heroTitle = document.createElement("div");
+  heroTitle.className = "werewolf-hero-title";
+  const title = document.createElement("span");
+  title.textContent = game.title;
+  const status = document.createElement("span");
+  status.textContent = soupStatusLabel(game);
+  status.style.fontSize = "10px";
+  status.style.color = game.status === "error" || game.status === "paused" ? "var(--danger)" : "var(--muted)";
+  heroTitle.append(title, status);
+  const sub = document.createElement("div");
+  sub.className = "werewolf-hero-sub";
+  const subText = document.createElement("span");
+  subText.textContent = `\u5DF2\u63D0\u95EE ${game.questionsAsked}/${game.maxQuestions} \u6B21 \xB7 ${game.participants.length - 1} \u540D\u4FA6\u63A2\u534F\u4F5C\u7834\u6848`;
+  sub.append(subText);
+  const specBtn = helpers.createSpectatorToggle(Boolean(human), game.status === "ended");
+  if (specBtn) sub.append(specBtn);
+  hero.append(heroTitle, sub);
+  dashboard.append(hero);
+  const surfaceCard = document.createElement("div");
+  surfaceCard.className = "soup-surface-card";
+  surfaceCard.innerHTML = `<strong>\u{1F963} \u6C64\u9762\u300A${game.puzzle.title}\u300B</strong><div style="margin-top:4px">${helpers.renderMarkdown(game.puzzle.surface)}</div>`;
+  dashboard.append(surfaceCard);
+  if (godView || game.status === "ended") {
+    const truthCard = document.createElement("div");
+    truthCard.className = "werewolf-role-private";
+    truthCard.textContent = `\u3010${game.status === "ended" ? "\u6C64\u5E95\u63ED\u6653" : "\u4E0A\u5E1D\u89C6\u89D2 \xB7 \u6C64\u5E95\u771F\u76F8"}\u3011${game.puzzle.truth}`;
+    dashboard.append(truthCard);
+  }
+  const seats = document.createElement("div");
+  seats.className = "werewolf-seat-grid";
+  for (const p of game.participants) {
+    const seat = document.createElement("div");
+    seat.className = `werewolf-seat ${p.controller === "human" ? "human" : ""}`;
+    if (p.providerId) {
+      const avatar = document.createElement("img");
+      avatar.src = helpers.providerIconUrl(p.providerId);
+      avatar.alt = "";
+      seat.append(avatar);
+    } else {
+      const humanAvatar = document.createElement("div");
+      humanAvatar.textContent = "\u4F60";
+      humanAvatar.style.fontWeight = "650";
+      seat.append(humanAvatar);
+    }
+    const name = document.createElement("strong");
+    name.textContent = p.role === "host" ? `\u{1F3A9} \u6C64\u4E3B \xB7 ${helpers.providerLabel(p.providerId)}` : `${p.seat}\u53F7\u4FA6\u63A2 \xB7 ${p.controller === "human" ? "\u4F60" : helpers.providerLabel(p.providerId)}`;
+    const roleSpan = document.createElement("span");
+    roleSpan.textContent = p.role === "host" ? "\u4E3B\u6301\u88C1\u5B9A" : game.solverSeat === p.seat ? "\u{1F3C6} \u7834\u6848MVP" : "\u63A8\u7406\u63D0\u95EE";
+    seat.append(name, roleSpan);
+    seats.append(seat);
+  }
+  dashboard.append(seats);
+  const events = document.createElement("div");
+  events.className = "werewolf-events";
+  for (const event of soupViewerEvents(game, godView)) {
+    if (!event.content || event.type === "surface" || event.type === "truth_reveal") continue;
+    const row = document.createElement("article");
+    const author = event.authorSeat !== void 0 ? game.participants.find((p) => p.seat === event.authorSeat) : void 0;
+    row.className = `werewolf-event ${author?.providerId ? providerById[author.providerId].colorClass : ""}`;
+    const meta = document.createElement("div");
+    meta.className = "werewolf-event-meta";
+    const who = document.createElement("span");
+    who.textContent = event.authorSeat === 0 ? `\u{1F3A9} \u6C64\u4E3B \xB7 ${helpers.providerLabel(author?.providerId)}` : event.authorSeat ? `${event.authorSeat}\u53F7\u4FA6\u63A2 \xB7 ${author?.controller === "human" ? "\u4F60" : helpers.providerLabel(author?.providerId)}${event.type === "solve_attempt" ? "\uFF08\u5C1D\u8BD5\u8FD8\u539F\u771F\u76F8\uFF09" : ""}` : "\u7CFB\u7EDF\u64AD\u62A5";
+    meta.append(who);
+    if (event.verdict) {
+      const badge = document.createElement("span");
+      badge.className = `soup-verdict-badge ${event.verdict}`;
+      badge.textContent = SOUP_VERDICT_LABELS[event.verdict];
+      meta.append(badge);
+    }
+    const body = document.createElement("div");
+    body.className = "werewolf-event-body";
+    body.innerHTML = helpers.renderMarkdown(event.content);
+    helpers.decorateRenderedMarkdown(body);
+    row.append(meta, body);
+    if (author?.controller === "ai") row.append(helpers.createReplyActions(event.content));
+    events.append(row);
+  }
+  dashboard.append(events);
+  if (game.pendingTurn) {
+    const thinking = document.createElement("div");
+    thinking.className = "werewolf-thinking";
+    const progress = game.pendingTurn.phase === "preparing" ? "\u6B63\u5728\u53D1\u9001" : game.pendingTurn.responseStartedAt ? "\u6B63\u5728\u751F\u6210" : "\u7B49\u5F85\u7F51\u9875\u54CD\u5E94";
+    const actorLabel = game.pendingTurn.seat === 0 ? `\u{1F3A9} \u6C64\u4E3B\uFF08${helpers.providerLabel(game.pendingTurn.provider)}\uFF09\u6B63\u5728\u6BD4\u5BF9\u6C64\u5E95\u88C1\u5B9A\u2026` : `${game.pendingTurn.seat}\u53F7\u4FA6\u63A2\uFF08${helpers.providerLabel(game.pendingTurn.provider)}\uFF09\u6B63\u5728\u63A8\u7406\u53D1\u95EE\u2026`;
+    thinking.textContent = `${actorLabel} \xB7 ${progress}`;
+    dashboard.append(thinking);
+  }
+  if ((game.status === "paused" || game.status === "error") && game.lastError) {
+    const fail = document.createElement("div");
+    fail.className = "werewolf-thinking";
+    fail.style.color = "var(--danger)";
+    fail.textContent = helpers.privateGameErrorSummary(game.lastError);
+    dashboard.append(fail);
+  }
+  container.append(dashboard);
+}
+function undercoverGameToMarkdown(game, providerLabel2) {
+  const lines = [
+    `# ${game.title}`,
+    "",
+    "- \u7C7B\u578B\uFF1A\u8C01\u662F\u5367\u5E95",
+    `- \u72B6\u6001\uFF1A${undercoverStatusLabel(game)}`,
+    `- \u8BCD\u724C\u7C7B\u522B\uFF1A${game.wordPair.category}`,
+    ...game.status === "ended" ? [
+      `- \u5E73\u6C11\u8BCD\uFF1A${game.wordPair.civilianWord} \xB7 \u5367\u5E95\u8BCD\uFF1A${game.wordPair.undercoverWord}`,
+      `- \u83B7\u80DC\u9635\u8425\uFF1A${game.winner === "civilian" ? "\u5E73\u6C11\u9635\u8425" : "\u5367\u5E95\u9635\u8425"}`
+    ] : [],
+    "",
+    "## \u5BF9\u5C40\u8BB0\u5F55",
+    ""
+  ];
+  for (const event of undercoverViewerEvents(game, false)) {
+    if (!event.content || event.type === "phase") continue;
+    const author = event.authorSeat ? game.players.find((p) => p.seat === event.authorSeat) : void 0;
+    const who = event.authorSeat ? `${event.authorSeat}\u53F7 \xB7 ${author?.controller === "human" ? "\u4F60" : providerLabel2(author?.providerId)}` : "\u4E3B\u6301\u4EBA";
+    lines.push(`### ${who}`, "", event.content, "");
+  }
+  return lines.join("\n").trimEnd() + "\n";
+}
+function soupGameToMarkdown(game, providerLabel2) {
+  const lines = [
+    `# ${game.title}`,
+    "",
+    "- \u7C7B\u578B\uFF1AAI \u6D77\u9F9F\u6C64",
+    `- \u72B6\u6001\uFF1A${soupStatusLabel(game)}`,
+    `- \u63D0\u95EE\u8FDB\u5EA6\uFF1A${game.questionsAsked}/${game.maxQuestions}`,
+    "",
+    "## \u6C64\u9762",
+    "",
+    game.puzzle.surface,
+    ""
+  ];
+  if (game.status === "ended") {
+    lines.push("## \u6C64\u5E95\u771F\u76F8", "", game.puzzle.truth, "");
+  }
+  lines.push("## \u63A8\u7406\u95EE\u7B54\u8BB0\u5F55", "");
+  for (const event of soupViewerEvents(game, false)) {
+    if (!event.content || event.type === "surface" || event.type === "truth_reveal") continue;
+    const author = event.authorSeat !== void 0 ? game.participants.find((p) => p.seat === event.authorSeat) : void 0;
+    const who = event.authorSeat === 0 ? `\u6C64\u4E3B \xB7 ${providerLabel2(author?.providerId)}` : event.authorSeat ? `${event.authorSeat}\u53F7\u4FA6\u63A2 \xB7 ${author?.controller === "human" ? "\u4F60" : providerLabel2(author?.providerId)}` : "\u7CFB\u7EDF";
+    lines.push(`### ${who}`, "", event.content, "");
+  }
+  return lines.join("\n").trimEnd() + "\n";
+}
+
 // src/sidepanel/controller.ts
 marked.use({ gfm: true, breaks: true });
 var el = (id2) => document.getElementById(id2);
@@ -4686,12 +5445,39 @@ var draftAttachments = [];
 var liveStreamText = /* @__PURE__ */ new Map();
 var editingExpertId = null;
 var clocktowerSelectedTargets = [];
+var leaderboardFilter = "all";
+var forceNextScrollBottom = true;
 var providerAvailability = /* @__PURE__ */ new Map();
-async function saveState(nextState) {
+function isNearBottom() {
+  if (messagesEl.scrollHeight <= messagesEl.clientHeight + 20) return true;
+  return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 110;
+}
+function maybeScrollBottom(wasNearBottom) {
+  const shouldScroll = forceNextScrollBottom || wasNearBottom;
+  forceNextScrollBottom = false;
+  if (shouldScroll) {
+    requestAnimationFrame(() => {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    });
+  }
+}
+async function saveState2(nextState) {
   const baseline = uiBaseline;
   const changed = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
   const settings = {};
-  for (const key of ["replyAccelerationMode", "qaProviders", "qaPresetByProvider", "roundtableProviders", "werewolfProviders", "clocktowerProviders", "expertPresetByProvider"]) {
+  for (const key of [
+    "replyAccelerationMode",
+    "spectatorGodView",
+    "qaProviders",
+    "qaPresetByProvider",
+    "roundtableProviders",
+    "werewolfProviders",
+    "clocktowerProviders",
+    "undercoverProviders",
+    "soupHostProvider",
+    "soupProviders",
+    "expertPresetByProvider"
+  ]) {
     if (changed(nextState.settings[key], baseline.settings[key])) Object.assign(settings, { [key]: nextState.settings[key] });
   }
   const sessions = nextState.conversations.flatMap((session) => {
@@ -4702,6 +5488,9 @@ async function saveState(nextState) {
       id: session.id,
       addedMessages,
       ...session.rounds !== previous.rounds ? { rounds: session.rounds } : {},
+      ...session.roundtableStyle !== previous.roundtableStyle ? { roundtableStyle: session.roundtableStyle } : {},
+      ...changed(session.debateRoles, previous.debateRoles) ? { debateRoles: session.debateRoles } : {},
+      ...session.checkpointMode !== previous.checkpointMode ? { checkpointMode: session.checkpointMode } : {},
       ...session.title !== previous.title ? { title: session.title } : {},
       ...changed(session.expertAssignments, previous.expertAssignments) ? { expertAssignments: session.expertAssignments } : {},
       ...changed(session.qaPresetAssignments, previous.qaPresetAssignments) ? { qaPresetAssignments: session.qaPresetAssignments } : {}
@@ -4710,6 +5499,7 @@ async function saveState(nextState) {
   });
   const patch = {
     ...nextState.activeMode !== baseline.activeMode ? { activeMode: nextState.activeMode } : {},
+    ...nextState.lastGameMode !== baseline.lastGameMode ? { lastGameMode: nextState.lastGameMode } : {},
     ...changed(nextState.activeConversationIds, baseline.activeConversationIds) ? { activeConversationIds: nextState.activeConversationIds } : {},
     ...Object.keys(settings).length ? { settings } : {},
     ...changed(nextState.expertPresets, baseline.expertPresets) ? { expertPresets: nextState.expertPresets } : {},
@@ -4730,18 +5520,30 @@ function id(prefix) {
 function isSequentialMode(mode) {
   return mode === "roundtable" || mode === "expert";
 }
+function isGameSubMode(mode) {
+  return mode === "werewolf" || mode === "clocktower" || mode === "undercover" || mode === "soup" || mode === "leaderboard";
+}
 function isConversationMode(mode) {
-  return mode !== "werewolf" && mode !== "clocktower";
+  return mode === "qa" || mode === "roundtable" || mode === "expert";
 }
 function isActiveConversation(session) {
   return isConversationMode(state.activeMode) && state.activeConversationIds[state.activeMode] === session.id;
 }
 function modeLabel(mode) {
-  return mode === "qa" ? "AI \u5BF9\u8BDD" : mode === "roundtable" ? "AI \u5706\u684C" : mode === "expert" ? "\u4E13\u5BB6\u56E2" : mode === "werewolf" ? "\u72FC\u4EBA\u6740" : "\u8FF7\u96FE\u8BAE\u4F1A";
+  const map = {
+    qa: "AI \u5BF9\u8BDD",
+    roundtable: "AI \u5706\u684C",
+    expert: "\u4E13\u5BB6\u56E2",
+    werewolf: "\u72FC\u4EBA\u6740",
+    clocktower: "\u8FF7\u96FE\u8BAE\u4F1A",
+    undercover: "\u8C01\u662F\u5367\u5E95",
+    soup: "AI \u6D77\u9F9F\u6C64",
+    leaderboard: "\u6218\u7EE9\u699C"
+  };
+  return map[mode] ?? mode;
 }
 function providersForMode(mode) {
-  if (mode === "qa") return state.settings.qaProviders;
-  return state.settings.roundtableProviders;
+  return mode === "qa" ? state.settings.qaProviders : state.settings.roundtableProviders;
 }
 function sessionById(sessionId) {
   return state.conversations.find((session) => session.id === sessionId);
@@ -4786,6 +5588,12 @@ function activeWerewolfGame() {
 function activeClocktowerGame() {
   return state.activeClocktowerGameId ? state.clocktowerGames.find((game) => game.id === state.activeClocktowerGameId) : void 0;
 }
+function activeUndercoverGame() {
+  return state.activeUndercoverGameId ? state.undercoverGames.find((game) => game.id === state.activeUndercoverGameId) : void 0;
+}
+function activeSoupGame() {
+  return state.activeSoupGameId ? state.soupGames.find((game) => game.id === state.activeSoupGameId) : void 0;
+}
 function deriveTitle(payload) {
   const text2 = payload.text.replace(/\s+/g, " ").trim();
   if (text2) return text2.length > 30 ? `${text2.slice(0, 30)}\u2026` : text2;
@@ -4805,6 +5613,11 @@ function providerDisplayLabel(session, provider) {
   if (session.mode === "expert") {
     const expert = session.expertAssignments?.[provider];
     if (expert?.name) return `${providerLabel(provider)} \xB7 ${expert.name}`;
+  }
+  if (session.mode === "roundtable" && session.roundtableStyle === "debate") {
+    const roster = session.execution?.providers ?? state.settings.roundtableProviders;
+    const role2 = resolveDebateRole(session, provider, roster);
+    return `${providerLabel(provider)} \xB7 ${debateRoleLabel(role2)}`;
   }
   return providerLabel(provider);
 }
@@ -4847,6 +5660,21 @@ function createReplyActions(text2) {
   });
   actions.append(copy);
   return actions;
+}
+function createSpectatorToggle(hasHuman, ended) {
+  if (hasHuman || ended) return null;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  const on = Boolean(state.settings.spectatorGodView);
+  btn.className = `spectator-toggle-btn ${on ? "active" : ""}`;
+  btn.textContent = on ? "\u{1F441} \u4E0A\u5E1D\u89C6\u89D2\uFF08\u5F00\uFF09" : "\u{1F3AD} \u60AC\u5FF5\u89C6\u89D2";
+  btn.title = "\u7EAF AI \u5C40\u53EF\u5B9E\u65F6\u5207\u6362\u662F\u5426\u67E5\u770B\u9690\u85CF\u8EAB\u4EFD\u3001\u591C\u8C08\u4E0E\u6C64\u5E95";
+  btn.addEventListener("click", async () => {
+    state.settings.spectatorGodView = !state.settings.spectatorGodView;
+    renderMode();
+    await saveState2(state);
+  });
+  return btn;
 }
 function werewolfPhaseLabel(game) {
   const labels = {
@@ -4892,30 +5720,14 @@ function werewolfProgressLabel(game) {
     last_word: "\u9057\u8A00\u8FDB\u884C\u4E2D\u2026"
   };
   if (pending?.kind && kindLabels[pending.kind]) return kindLabels[pending.kind];
-  const phaseLabels = {
-    wolf_discussion: "\u72FC\u4EBA\u8BA8\u8BBA\u4E2D\u2026",
-    wolf_vote: "\u72FC\u4EBA\u5200\u4EBA\u4E2D\u2026",
-    wolf_tiebreak_discussion: "\u72FC\u4EBA\u8BA8\u8BBA\u4E2D\u2026",
-    wolf_tiebreak_vote: "\u72FC\u4EBA\u5200\u4EBA\u4E2D\u2026",
-    seer_action: "\u9884\u8A00\u5BB6\u9A8C\u4EBA\u4E2D\u2026",
-    witch_action: "\u5973\u5DEB\u51B3\u5B9A\u4E2D\u2026",
-    night_start: "\u591C\u95F4\u51C6\u5907\u4E2D\u2026",
-    night_resolution: "\u591C\u95F4\u7ED3\u7B97\u4E2D\u2026",
-    death_trigger: "\u6B7B\u4EA1\u7ED3\u7B97\u4E2D\u2026",
-    last_word: "\u9057\u8A00\u8FDB\u884C\u4E2D\u2026",
-    day_speech: "\u767D\u5929\u53D1\u8A00\u4E2D\u2026",
-    day_vote: "\u6295\u7968\u5904\u7406\u4E2D\u2026",
-    day_tiebreak_vote: "\u6295\u7968\u5904\u7406\u4E2D\u2026",
-    exile_resolution: "\u653E\u9010\u7ED3\u7B97\u4E2D\u2026",
-    win_check: "\u80DC\u8D1F\u68C0\u67E5\u4E2D\u2026"
-  };
-  return phaseLabels[game.phase] ?? "\u6E38\u620F\u5904\u7406\u4E2D\u2026";
+  return werewolfPhaseLabel(game);
 }
 function werewolfHumanPlayer(game) {
   return game.players.find((player) => player.controller === "human");
 }
 function werewolfPhaseLabelForHuman(game) {
   const human = werewolfHumanPlayer(game);
+  if (!human && state.settings.spectatorGodView) return werewolfPhaseLabel(game);
   if (game.phase.startsWith("wolf_")) return human?.role === "wolf" ? werewolfPhaseLabel(game) : `\u7B2C ${game.day} \u591C \xB7 \u591C\u95F4\u884C\u52A8`;
   if (game.phase === "seer_action") return human?.role === "seer" ? werewolfPhaseLabel(game) : `\u7B2C ${game.day} \u591C \xB7 \u591C\u95F4\u884C\u52A8`;
   if (game.phase === "witch_action") return human?.role === "witch" ? werewolfPhaseLabel(game) : `\u7B2C ${game.day} \u591C \xB7 \u591C\u95F4\u884C\u52A8`;
@@ -4924,6 +5736,7 @@ function werewolfPhaseLabelForHuman(game) {
 function canRevealPendingWerewolfActor(game) {
   const pending = game.pendingTurn;
   if (!pending) return false;
+  if (!werewolfHumanPlayer(game) && state.settings.spectatorGodView) return true;
   if (pending.kind === "speech" || pending.kind === "last_word") return true;
   return pending.kind === "wolf_discussion" && werewolfHumanPlayer(game)?.role === "wolf";
 }
@@ -4947,6 +5760,7 @@ async function submitWerewolfHumanAction(submission) {
   const game = activeWerewolfGame();
   if (!game?.pendingHumanAction) return;
   try {
+    forceNextScrollBottom = true;
     await runtimeMessage({ type: "SUBMIT_WEREWOLF_HUMAN_ACTION", gameId: game.id, submission });
     clearComposer();
   } catch (error) {
@@ -4957,6 +5771,7 @@ async function submitClocktowerHumanAction(submission) {
   const game = activeClocktowerGame();
   if (!game?.pendingHumanAction) return;
   try {
+    forceNextScrollBottom = true;
     await runtimeMessage({ type: "SUBMIT_CLOCKTOWER_HUMAN_ACTION", gameId: game.id, submission });
     clocktowerSelectedTargets = [];
     clearComposer();
@@ -4972,7 +5787,7 @@ function renderHumanActionPanel(game, pending, dashboard) {
   intro.style.width = "100%";
   intro.style.fontSize = "11px";
   intro.style.color = "var(--muted)";
-  intro.textContent = pending.kind === "vote" ? "\u8BF7\u9009\u62E9\u6295\u7968\u76EE\u6807\u3002\u6240\u6709\u5B58\u6D3B\u73A9\u5BB6\u540C\u65F6\u63D0\u4EA4\uFF0C\u5168\u90E8\u5B8C\u6210\u540E\u7EDF\u4E00\u516C\u5E03\u7968\u578B\u3002" : pending.prompt.includes("[CURRENT TURN]") ? `\u8F6E\u5230\u4F60\u884C\u52A8 \xB7 ${werewolfPhaseLabelForHuman(game)}` : pending.prompt;
+  intro.textContent = pending.kind === "vote" ? "\u8BF7\u9009\u62E9\u6295\u7968\u76EE\u6807\u3002\u5168\u90E8\u5B8C\u6210\u540E\u7EDF\u4E00\u516C\u5E03\u7968\u578B\u660E\u7EC6\u3002" : `\u8F6E\u5230\u4F60\u884C\u52A8 \xB7 ${werewolfPhaseLabelForHuman(game)}`;
   panel.append(intro);
   for (const action of pending.expectedActions) {
     if (action === "pass") {
@@ -5010,14 +5825,17 @@ function renderWerewolfSetup() {
   const neededAi = setup.playerCount - (setup.includeHuman ? 1 : 0);
   const selected = state.settings.werewolfProviders.filter((provider) => providerById[provider]?.enabled);
   const body = document.createElement("p");
-  body.textContent = `${setup.playerCount} \u4EBA\u5C40 \xB7 ${setup.includeHuman ? "\u4F60 + " : ""}${neededAi} \u4E2A AI \u73A9\u5BB6\u3002\u5F53\u524D\u5DF2\u9009\u62E9 ${selected.length} \u4E2A\u6A21\u578B\uFF0C\u6309\u8BBE\u7F6E\u4E2D\u7684\u987A\u5E8F\u53D6\u524D ${neededAi} \u4E2A\u3002\u70B9\u51FB\u4E0B\u65B9\u201C\u5F00\u59CB\u201D\u540E\u4F1A\u4E3A\u672C\u5C40\u521B\u5EFA\u5168\u65B0\u7684\u72EC\u7ACB\u7F51\u9875\u4F1A\u8BDD\u3002`;
+  body.textContent = `${setup.playerCount} \u4EBA\u5C40 \xB7 ${setup.includeHuman ? "\u4F60 + " : ""}${neededAi} \u4E2A AI \u73A9\u5BB6\u3002\u5F53\u524D\u5DF2\u9009 ${selected.length} \u4E2A\u6A21\u578B\uFF0C\u53D6\u524D ${neededAi} \u4E2A\u3002\u7EAF AI \u5C40\u652F\u6301\u5B9E\u65F6\u5207\u6362\u300C\u{1F441} \u4E0A\u5E1D\u89C2\u6218\u89C6\u89D2\u300D\u3002`;
   card.append(icon, title, body);
   messagesEl.append(card);
 }
 function renderWerewolfGame(game) {
+  const wasNearBottom = isNearBottom();
   messagesEl.replaceChildren();
   const dashboard = document.createElement("section");
   dashboard.className = "werewolf-dashboard";
+  const human = werewolfHumanPlayer(game);
+  const godView = !human && Boolean(state.settings.spectatorGodView) && game.status !== "ended";
   const hero = document.createElement("div");
   hero.className = "werewolf-hero";
   const heroTitle = document.createElement("div");
@@ -5031,15 +5849,18 @@ function renderWerewolfGame(game) {
   heroTitle.append(title, status);
   const sub = document.createElement("div");
   sub.className = "werewolf-hero-sub";
-  sub.textContent = `${game.rulesetSnapshot.name} \xB7 \u7B2C ${game.day} \u5929 \xB7 ${werewolfPhaseLabelForHuman(game)} \xB7 Final-only \u56DE\u590D\u6A21\u5F0F`;
+  const subText = document.createElement("span");
+  subText.textContent = `${game.rulesetSnapshot.name} \xB7 \u7B2C ${game.day} \u5929 \xB7 ${werewolfPhaseLabelForHuman(game)}`;
+  sub.append(subText);
+  const specToggle = createSpectatorToggle(Boolean(human), game.status === "ended");
+  if (specToggle) sub.append(specToggle);
   hero.append(heroTitle, sub);
   dashboard.append(hero);
-  const human = werewolfHumanPlayer(game);
   if (human) {
     const privateCard = document.createElement("div");
     privateCard.className = "werewolf-role-private";
     const wolfMates = human.role === "wolf" ? game.players.filter((player) => player.role === "wolf").map((player) => player.seat).join("\u3001") : "";
-    privateCard.textContent = `\u4F60\u662F ${human.seat}\u53F7 \xB7 ${ROLE_LABELS[human.role]} \xB7 ${human.faction === "wolf" ? "\u72FC\u4EBA\u9635\u8425" : "\u597D\u4EBA\u9635\u8425"}\u3002${wolfMates ? `\u72FC\u4EBA\u540C\u4F34\uFF1A${wolfMates}\u53F7\uFF08\u542B\u4F60\uFF09\u3002` : ""}\u6E38\u620F\u4E2D\u7684\u79C1\u5BC6\u4FE1\u606F\u53EA\u4F1A\u663E\u793A\u5728\u4F60\u7684\u89C6\u89D2\u3002`;
+    privateCard.textContent = `\u4F60\u662F ${human.seat}\u53F7 \xB7 ${ROLE_LABELS[human.role]} \xB7 ${human.faction === "wolf" ? "\u72FC\u4EBA\u9635\u8425" : "\u597D\u4EBA\u9635\u8425"}\u3002${wolfMates ? `\u72FC\u4EBA\u540C\u4F34\uFF1A${wolfMates}\u53F7\uFF08\u542B\u4F60\uFF09\u3002` : ""}\u79C1\u5BC6\u4FE1\u606F\u4EC5\u5BF9\u4F60\u7684\u89C6\u89D2\u663E\u793A\u3002`;
     dashboard.append(privateCard);
   }
   const seats = document.createElement("div");
@@ -5056,27 +5877,26 @@ function renderWerewolfGame(game) {
       const humanAvatar = document.createElement("div");
       humanAvatar.textContent = "\u4F60";
       humanAvatar.style.fontWeight = "650";
-      humanAvatar.style.fontSize = "13px";
       seat.append(humanAvatar);
     }
     const name = document.createElement("strong");
     name.textContent = `${player.seat}\u53F7 \xB7 ${player.controller === "human" ? "\u4F60" : providerLabel(player.providerId)}`;
     const role2 = document.createElement("span");
-    role2.textContent = game.status === "ended" || player.controller === "human" ? ROLE_LABELS[player.role] : player.lifeState === "dead" ? "\u5DF2\u51FA\u5C40" : "\u8EAB\u4EFD\u9690\u85CF";
+    role2.textContent = game.status === "ended" || player.controller === "human" || godView ? ROLE_LABELS[player.role] : player.lifeState === "dead" ? "\u5DF2\u51FA\u5C40" : "\u8EAB\u4EFD\u9690\u85CF";
     seat.append(name, role2);
     seats.append(seat);
   }
   dashboard.append(seats);
   const events = document.createElement("div");
   events.className = "werewolf-events";
-  for (const event of humanVisibleEvents(game)) {
-    if (!event.content) continue;
+  for (const event of humanVisibleEvents(game, godView)) {
+    if (!event.content || event.visibility.type === "system") continue;
     const row = document.createElement("article");
     const author = event.authorSeat ? playerBySeatUi(game, event.authorSeat) : void 0;
     row.className = `werewolf-event ${event.visibility.type === "wolf" ? "wolf" : event.visibility.type === "private" ? "private" : ""} ${author?.providerId ? providerById[author.providerId].colorClass : ""}`;
     const meta = document.createElement("div");
     meta.className = "werewolf-event-meta";
-    meta.textContent = event.authorSeat ? `${event.authorSeat}\u53F7 \xB7 ${author?.controller === "human" ? "\u4F60" : providerLabel(author?.providerId)}` : event.visibility.type === "wolf" ? "\u72FC\u4EBA\u9891\u9053" : event.visibility.type === "private" ? "\u79C1\u5BC6\u4FE1\u606F" : "\u4E3B\u6301\u4EBA";
+    meta.textContent = event.authorSeat ? `${event.authorSeat}\u53F7 \xB7 ${author?.controller === "human" ? "\u4F60" : providerLabel(author?.providerId)}${event.visibility.type === "wolf" ? "\uFF08\u72FC\u4EBA\u591C\u8C08\uFF09" : event.visibility.type === "private" ? "\uFF08\u79C1\u5BC6\u8BB0\u5F55\uFF09" : ""}` : event.visibility.type === "wolf" ? "\u72FC\u4EBA\u9891\u9053" : event.visibility.type === "private" ? "\u79C1\u5BC6\u4FE1\u606F" : "\u4E3B\u6301\u4EBA";
     const body = document.createElement("div");
     body.className = "werewolf-event-body";
     body.innerHTML = renderMarkdown(event.content);
@@ -5091,22 +5911,20 @@ function renderWerewolfGame(game) {
     thinking.className = "werewolf-thinking";
     const current = game.pendingTurn ?? game.pendingParallelTurns?.[0];
     const progress = current?.phase === "preparing" ? "\u6B63\u5728\u53D1\u9001\u6307\u4EE4" : current?.responseStartedAt ? "\u5DF2\u6536\u5230\u56DE\u590D\uFF0C\u7B49\u5F85\u751F\u6210\u5B8C\u6210" : current?.submissionUnconfirmedAt ? "\u53D1\u9001\u672A\u83B7\u786E\u8BA4\uFF0C\u6301\u7EED\u76D1\u542C\u7F51\u9875\u56DE\u590D" : "\u5DF2\u53D1\u9001\uFF0C\u7B49\u5F85\u7F51\u9875\u56DE\u590D";
-    thinking.textContent = (game.phase === "day_vote" || game.phase === "day_tiebreak_vote" ? `\u6295\u7968\u5904\u7406\u4E2D\u2026${game.pendingParallelTurns?.length ? ` \u5269\u4F59 ${game.pendingParallelTurns.length + (game.pendingHumanAction ? 1 : 0)} \u7968` : ""}` : canRevealPendingWerewolfActor(game) ? `${game.pendingTurn.seat}\u53F7 \xB7 ${providerLabel(game.pendingTurn.provider)} \u6B63\u5728\u601D\u8003\u2026` : game.phase.startsWith("wolf_") || game.phase === "seer_action" || game.phase === "witch_action" || game.phase === "night_start" || game.phase === "night_resolution" ? werewolfProgressLabel(game) : "\u6E38\u620F\u5904\u7406\u4E2D\u2026") + ` \xB7 ${progress}`;
+    thinking.textContent = (game.phase === "day_vote" || game.phase === "day_tiebreak_vote" ? `\u6295\u7968\u5904\u7406\u4E2D\u2026${godView && current ? `\uFF08\u5F53\u524D ${current.seat}\u53F7 \xB7 ${providerLabel(current.provider)}\uFF09` : ""}` : canRevealPendingWerewolfActor(game) && game.pendingTurn ? `${game.pendingTurn.seat}\u53F7 \xB7 ${providerLabel(game.pendingTurn.provider)} \u6B63\u5728\u601D\u8003\u2026` : werewolfProgressLabel(game)) + ` \xB7 ${progress}`;
     dashboard.append(thinking);
   }
   if ((game.status === "paused" || game.status === "error") && game.lastError) {
     const failure = document.createElement("div");
     failure.className = "werewolf-thinking";
     failure.style.color = "var(--danger)";
-    const privatePhase = game.phase.startsWith("wolf_") || game.phase.startsWith("night_") || game.phase === "seer_action" || game.phase === "witch_action";
+    const privatePhase = !godView && (game.phase.startsWith("wolf_") || game.phase.startsWith("night_") || game.phase === "seer_action" || game.phase === "witch_action");
     failure.textContent = privatePhase ? privateGameErrorSummary(game.lastError) : game.lastError;
     dashboard.append(failure);
   }
   if (game.pendingHumanAction) renderHumanActionPanel(game, game.pendingHumanAction, dashboard);
   messagesEl.append(dashboard);
-  requestAnimationFrame(() => {
-    messagesEl.scrollTop = messagesEl.scrollHeight;
-  });
+  maybeScrollBottom(wasNearBottom);
 }
 function playerBySeatUi(game, seat) {
   return game.players.find((player) => player.seat === seat);
@@ -5122,7 +5940,7 @@ function clocktowerPhaseLabel(game) {
     first_night: "\u7B2C\u4E00\u591C",
     other_night: `\u7B2C ${game.day} \u591C`,
     dawn: `\u7B2C ${game.day} \u5929\u5929\u4EAE`,
-    day_whispers: "\u767D\u5929\xB7\u53EF\u9009\u79C1\u804A\uFF08\u516C\u5F00\u53D1\u8A00\u524D\uFF09",
+    day_whispers: "\u767D\u5929\xB7\u53EF\u9009\u79C1\u804A",
     day_discussion: "\u516C\u5F00\u8BA8\u8BBA",
     nomination: "\u63D0\u540D\u9636\u6BB5",
     accusation: "\u6307\u63A7",
@@ -5143,15 +5961,6 @@ function clocktowerStatusLabel(game) {
 }
 function clocktowerHumanPlayer(game) {
   return game.players.find((player) => player.controller === "human");
-}
-function clocktowerVisibleEvents(game) {
-  const human = clocktowerHumanPlayer(game);
-  return game.events.filter((event) => {
-    if (event.visibility.type === "public") return true;
-    if (event.visibility.type === "post_game") return game.status === "ended";
-    if (event.visibility.type === "private") return Boolean(human && event.visibility.seats.includes(human.seat));
-    return false;
-  });
 }
 function clocktowerHumanTextTurn(pending) {
   if (!pending) return false;
@@ -5212,7 +6021,7 @@ function renderClocktowerSetup() {
   const neededAi = setup.playerCount - (setup.includeHuman ? 1 : 0);
   const selected = state.settings.clocktowerProviders.filter((provider) => providerById[provider]?.enabled);
   const body = document.createElement("p");
-  body.textContent = `${setup.playerCount} \u4EBA \xB7 \u7ECF\u5178\u8EAB\u4EFD\u5267\u672C \xB7 ${setup.setupMode === "curated" ? "\u63A8\u8350\u9635\u5BB9" : "\u968F\u673A\u5408\u6CD5\u9635\u5BB9"} \xB7 ${setup.includeHuman ? "\u4F60 + " : ""}${neededAi} \u4E2A AI \u73A9\u5BB6\u3002\u5DF2\u9009\u62E9 ${selected.length} \u4E2A\u6A21\u578B\uFF0C\u5F00\u59CB\u65F6\u4E3A\u6BCF\u540D AI \u521B\u5EFA\u72EC\u7ACB\u7F51\u9875\u4F1A\u8BDD\u3002`;
+  body.textContent = `${setup.playerCount} \u4EBA \xB7 \u7ECF\u5178\u8EAB\u4EFD\u5267\u672C \xB7 ${setup.setupMode === "curated" ? "\u63A8\u8350\u9635\u5BB9" : "\u968F\u673A\u5408\u6CD5\u9635\u5BB9"} \xB7 ${setup.includeHuman ? "\u4F60 + " : ""}${neededAi} \u4E2A AI \u73A9\u5BB6\uFF08\u5DF2\u9009 ${selected.length} \u4E2A\u6A21\u578B\uFF09\u3002\u7EAF AI \u5C40\u53EF\u5F00\u542F\u4E0A\u5E1D\u89C6\u89D2\u5B9E\u65F6\u67E5\u770B\u9B54\u5178\u4E0E\u79C1\u804A\u3002`;
   card.append(icon, title, body);
   messagesEl.append(card);
 }
@@ -5312,9 +6121,12 @@ function renderClocktowerHumanActionPanel(game, pending, dashboard) {
   dashboard.append(panel);
 }
 function renderClocktowerGame(game) {
+  const wasNearBottom = isNearBottom();
   messagesEl.replaceChildren();
   const dashboard = document.createElement("section");
   dashboard.className = "werewolf-dashboard";
+  const human = clocktowerHumanPlayer(game);
+  const godView = !human && Boolean(state.settings.spectatorGodView) && game.status !== "ended";
   const hero = document.createElement("div");
   hero.className = "werewolf-hero";
   const heroTitle = document.createElement("div");
@@ -5328,10 +6140,13 @@ function renderClocktowerGame(game) {
   heroTitle.append(title, status);
   const sub = document.createElement("div");
   sub.className = "werewolf-hero-sub";
-  sub.textContent = `\u7ECF\u5178\u8EAB\u4EFD\u5267\u672C \xB7 ${game.rulesetSnapshot.playerCount} \u4EBA \xB7 \u7B2C ${game.day} \u5929 \xB7 ${clocktowerPhaseLabel(game)} \xB7 Final-only`;
+  const subText = document.createElement("span");
+  subText.textContent = `\u7ECF\u5178\u8EAB\u4EFD\u5267\u672C \xB7 ${game.rulesetSnapshot.playerCount} \u4EBA \xB7 \u7B2C ${game.day} \u5929 \xB7 ${clocktowerPhaseLabel(game)}`;
+  sub.append(subText);
+  const specToggle = createSpectatorToggle(Boolean(human), game.status === "ended");
+  if (specToggle) sub.append(specToggle);
   hero.append(heroTitle, sub);
   dashboard.append(hero);
-  const human = clocktowerHumanPlayer(game);
   if (human) {
     const card = document.createElement("div");
     card.className = "clocktower-private-card";
@@ -5343,11 +6158,19 @@ function renderClocktowerGame(game) {
         extra = ` \u722A\u7259\uFF1A${minions || "\u65E0"}\uFF1B\u5B89\u5168\u4F2A\u88C5\uFF1A${game.demonBluffs.map((role2) => clocktowerRoleById[role2].name).join("\u3001")}\u3002`;
       } else {
         const demon = game.players.find((player) => player.trueCharacter === "imp");
-        extra = ` \u6076\u9B54\uFF1A${demon?.seat ?? "?"}\u53F7\u3002`;
+        const fellowMinions = game.players.filter((p) => clocktowerRoleById[p.trueCharacter].type === "minion" && p.seat !== human.seat).map((p) => `${p.seat}\u53F7`).join("\u3001");
+        extra = ` \u6076\u9B54\uFF1A${demon?.seat ?? "?"}\u53F7${fellowMinions ? `\uFF1B\u540C\u4F34\u722A\u7259\uFF1A${fellowMinions}` : ""}\u3002`;
       }
     }
     card.textContent = `\u4F60\u662F ${human.seat}\u53F7 \xB7 ${perceived.name} \xB7 ${human.alignment === "good" ? "\u5584\u826F" : "\u90AA\u6076"}\u9635\u8425\u3002\u80FD\u529B\uFF1A${perceived.publicDescription}${extra}`;
     dashboard.append(card);
+  } else if (godView) {
+    const grimoireCard = document.createElement("div");
+    grimoireCard.className = "clocktower-private-card";
+    const bluffs = game.demonBluffs.length ? `\u6076\u9B54\u4F2A\u88C5\uFF1A${game.demonBluffs.map((r) => clocktowerRoleById[r].name).join("\u3001")}` : "6\u4EBA\u5C0F\u5C40\u65E0\u6076\u9B54\u4F2A\u88C5";
+    const red = game.redHerringSeat ? ` \xB7 \u7EA2\u9CB1\u9C7C\uFF1A${game.redHerringSeat}\u53F7` : "";
+    grimoireCard.textContent = `\u3010\u4E0A\u5E1D\u9B54\u5178\u3011${bluffs}${red}`;
+    dashboard.append(grimoireCard);
   }
   const seats = document.createElement("div");
   seats.className = "werewolf-seat-grid";
@@ -5369,7 +6192,14 @@ function renderClocktowerGame(game) {
     const name = document.createElement("strong");
     name.textContent = `${player.seat}\u53F7 \xB7 ${player.controller === "human" ? "\u4F60" : providerLabel(player.providerId)}`;
     const role2 = document.createElement("span");
-    role2.textContent = game.status === "ended" ? clocktowerRoleById[player.trueCharacter].name : player.controller === "human" ? clocktowerRoleById[player.perceivedCharacter].name : publicAlive ? "\u8EAB\u4EFD\u9690\u85CF" : "\u5DF2\u6B7B\u4EA1";
+    if (game.status === "ended" || godView) {
+      const trueName = clocktowerRoleById[player.trueCharacter].name;
+      const drunkNote = player.trueCharacter === "drunk" ? `(\u81EA\u8BA4:${clocktowerRoleById[player.perceivedCharacter].name})` : "";
+      const poisonNote = player.poisonedUntilDay !== void 0 && player.poisonedUntilDay >= game.day ? "\xB7\u4E2D\u6BD2" : "";
+      role2.textContent = `${trueName}${drunkNote}${poisonNote}`;
+    } else {
+      role2.textContent = player.controller === "human" ? clocktowerRoleById[player.perceivedCharacter].name : publicAlive ? "\u8EAB\u4EFD\u9690\u85CF" : "\u5DF2\u6B7B\u4EA1";
+    }
     seat.append(name, role2);
     if (!publicAlive) {
       const vote = document.createElement("span");
@@ -5391,14 +6221,16 @@ function renderClocktowerGame(game) {
   }
   const events = document.createElement("div");
   events.className = "werewolf-events";
-  for (const event of clocktowerVisibleEvents(game)) {
+  for (const event of clocktowerViewerEvents(game, godView)) {
     if (!event.content || event.type === "phase") continue;
     const row = document.createElement("article");
     const author = event.authorSeat ? game.players.find((player) => player.seat === event.authorSeat) : void 0;
-    row.className = `werewolf-event ${event.visibility.type === "private" ? "private" : ""} ${author?.providerId ? providerById[author.providerId].colorClass : ""}`;
+    const isPrivate = event.visibility.type === "private" || event.visibility.type === "storyteller";
+    row.className = `werewolf-event ${isPrivate ? "private" : ""} ${author?.providerId ? providerById[author.providerId].colorClass : ""}`;
     const meta = document.createElement("div");
     meta.className = "werewolf-event-meta";
-    meta.textContent = event.authorSeat ? `${event.authorSeat}\u53F7 \xB7 ${author?.controller === "human" ? "\u4F60" : providerLabel(author?.providerId)}` : event.visibility.type === "private" ? "\u79C1\u5BC6\u4FE1\u606F" : "\u8BF4\u4E66\u4EBA";
+    const privSuffix = event.visibility.type === "private" ? `\uFF08\u79C1\u5BC6\uFF1A${event.visibility.seats.map((s) => `${s}\u53F7`).join("\u2194")}\uFF09` : event.visibility.type === "storyteller" ? "\uFF08\u9B54\u5178\u65E5\u5FD7\uFF09" : "";
+    meta.textContent = event.authorSeat ? `${event.authorSeat}\u53F7 \xB7 ${author?.controller === "human" ? "\u4F60" : providerLabel(author?.providerId)}${privSuffix}` : isPrivate ? `\u8BF4\u4E66\u4EBA${privSuffix}` : "\u8BF4\u4E66\u4EBA";
     const body = document.createElement("div");
     body.className = "werewolf-event-body";
     body.innerHTML = renderMarkdown(event.content);
@@ -5411,36 +6243,93 @@ function renderClocktowerGame(game) {
   if (game.pendingTurn) {
     const thinking = document.createElement("div");
     thinking.className = "werewolf-thinking";
-    const hidden = game.phase === "first_night" || game.phase === "other_night";
+    const hidden = (game.phase === "first_night" || game.phase === "other_night") && !godView;
     const progress = game.pendingTurn.phase === "preparing" ? "\u6B63\u5728\u53D1\u9001\u6307\u4EE4" : game.pendingTurn.responseStartedAt ? "\u5DF2\u6536\u5230\u56DE\u590D\uFF0C\u7B49\u5F85\u751F\u6210\u5B8C\u6210" : game.pendingTurn.submissionUnconfirmedAt ? "\u53D1\u9001\u672A\u83B7\u786E\u8BA4\uFF0C\u6301\u7EED\u76D1\u542C\u7F51\u9875\u56DE\u590D" : "\u5DF2\u53D1\u9001\uFF0C\u7B49\u5F85\u7F51\u9875\u56DE\u590D";
-    thinking.textContent = (hidden ? "\u591C\u95F4\u884C\u52A8\u5904\u7406\u4E2D\u2026" : `${game.pendingTurn.seat}\u53F7\u6B63\u5728\u884C\u52A8\u2026`) + ` \xB7 ${progress}`;
+    thinking.textContent = (hidden ? "\u591C\u95F4\u884C\u52A8\u5904\u7406\u4E2D\u2026" : `${game.pendingTurn.seat}\u53F7 \xB7 ${providerLabel(game.pendingTurn.provider)} \u6B63\u5728\u884C\u52A8\u2026`) + ` \xB7 ${progress}`;
     dashboard.append(thinking);
   }
   if ((game.status === "paused" || game.status === "error") && game.lastError) {
     const failure = document.createElement("div");
     failure.className = "werewolf-thinking";
     failure.style.color = "var(--danger)";
-    failure.textContent = game.phase === "first_night" || game.phase === "other_night" ? privateGameErrorSummary(game.lastError) : game.lastError;
+    failure.textContent = (game.phase === "first_night" || game.phase === "other_night") && !godView ? privateGameErrorSummary(game.lastError) : game.lastError;
     dashboard.append(failure);
   }
   if (game.pendingHumanAction) renderClocktowerHumanActionPanel(game, game.pendingHumanAction, dashboard);
   messagesEl.append(dashboard);
-  requestAnimationFrame(() => {
-    messagesEl.scrollTop = messagesEl.scrollHeight;
-  });
+  maybeScrollBottom(wasNearBottom);
 }
 function renderClocktower() {
   const game = activeClocktowerGame();
   if (!game) renderClocktowerSetup();
   else renderClocktowerGame(game);
 }
+function renderUndercover() {
+  const game = activeUndercoverGame();
+  if (!game) {
+    messagesEl.replaceChildren();
+    const card = document.createElement("section");
+    card.className = "werewolf-setup-card";
+    const title = document.createElement("h3");
+    title.textContent = "\u{1F575}\uFE0F \u8C01\u662F\u5367\u5E95";
+    const setup = state.undercoverSetup;
+    const needed = setup.playerCount - (setup.includeHuman ? 1 : 0);
+    const body = document.createElement("p");
+    body.textContent = `${setup.playerCount} \u4EBA\u5C40\uFF08${setup.playerCount <= 5 ? 1 : setup.undercoverCount} \u5367\u5E95\uFF09\xB7 ${setup.includeHuman ? "\u4F60 + " : ""}${needed} \u4E2A AI \u73A9\u5BB6\u3002\u6BCF\u540D\u73A9\u5BB6\u53EA\u77E5\u9053\u81EA\u5DF1\u7684\u8BCD\uFF0C\u4E0D\u77E5\u9053\u81EA\u5DF1\u662F\u5E73\u6C11\u8FD8\u662F\u5367\u5E95\uFF01\u8282\u594F\u8F7B\u5FEB\uFF0C5 \u5206\u949F\u4E00\u5C40\u3002`;
+    card.append(title, body);
+    messagesEl.append(card);
+    return;
+  }
+  const wasNearBottom = isNearBottom();
+  renderUndercoverGameView(messagesEl, game, state, {
+    providerLabel,
+    providerIconUrl,
+    renderMarkdown,
+    decorateRenderedMarkdown,
+    createReplyActions,
+    createSpectatorToggle,
+    privateGameErrorSummary
+  }, (actionType, targetSeat) => {
+    forceNextScrollBottom = true;
+    void runtimeMessage({ type: "SUBMIT_UNDERCOVER_HUMAN_ACTION", gameId: game.id, submission: { actionType, targetSeat } }).catch((err) => showComposerError(err.message));
+  });
+  maybeScrollBottom(wasNearBottom);
+}
+function renderSoup() {
+  const game = activeSoupGame();
+  if (!game) {
+    messagesEl.replaceChildren();
+    const card = document.createElement("section");
+    card.className = "werewolf-setup-card";
+    const title = document.createElement("h3");
+    title.textContent = "\u{1F963} AI \u6D77\u9F9F\u6C64\uFF08\u60C5\u5883\u63A8\u7406\uFF09";
+    const setup = state.soupSetup;
+    const needed = setup.detectiveCount - (setup.includeHuman ? 1 : 0);
+    const body = document.createElement("p");
+    body.textContent = `\u6C64\u4E3B\uFF1A${providerLabel(setup.hostProviderId)} \xB7 \u4FA6\u63A2\u56E2\uFF1A${setup.includeHuman ? "\u4F60 + " : ""}${needed} \u540D AI\uFF08\u9650 ${setup.maxQuestions} \u95EE\uFF09\u3002\u4FA6\u63A2\u8F6E\u6D41\u63D0\u300C\u662F/\u4E0D\u662F\u300D\u5C01\u95ED\u95EE\u9898\uFF0C\u62BD\u4E1D\u5265\u8327\u8FD8\u539F\u79BB\u5947\u6545\u4E8B\u80CC\u540E\u7684\u5B8C\u6574\u771F\u76F8\u3002`;
+    card.append(title, body);
+    messagesEl.append(card);
+    return;
+  }
+  const wasNearBottom = isNearBottom();
+  renderSoupGameView(messagesEl, game, state, {
+    providerLabel,
+    providerIconUrl,
+    renderMarkdown,
+    decorateRenderedMarkdown,
+    createReplyActions,
+    createSpectatorToggle,
+    privateGameErrorSummary
+  });
+  maybeScrollBottom(wasNearBottom);
+}
 function updateStreamingBubbleInPlace(messageId, text2) {
   const row = [...messagesEl.children].find((item) => item.dataset.messageId === messageId);
   if (!row || row.dataset.messageStatus !== "streaming") return false;
   if (row.dataset.renderedText === text2) return true;
-  const bubble = row.querySelector(".message-bubble");
+  const bubble = row.querySelector(".message-bubble-content") ?? row.querySelector(".message-bubble");
   if (!bubble) return false;
-  const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 90;
+  const nearBottom = isNearBottom();
   bubble.innerHTML = renderMarkdown(text2 || "\u2026");
   decorateRenderedMarkdown(bubble);
   row.dataset.renderedText = text2;
@@ -5449,6 +6338,52 @@ function updateStreamingBubbleInPlace(messageId, text2) {
   });
   return true;
 }
+function renderDebateQuickSetup(session) {
+  const box = document.createElement("section");
+  box.className = "expert-quick-setup";
+  const styleRow = document.createElement("label");
+  styleRow.textContent = "\u8BA8\u8BBA\u8D5B\u5236";
+  const styleSelect = document.createElement("select");
+  styleSelect.className = "expert-select";
+  for (const [val, text2] of [["free", "\u81EA\u7531\u5706\u684C\u63A5\u529B"], ["debate", "\u6B63\u53CD\u65B9\u8FA9\u8BBA\u8D5B"]]) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = text2;
+    styleSelect.append(opt);
+  }
+  styleSelect.value = session.roundtableStyle ?? "free";
+  styleSelect.addEventListener("change", async () => {
+    session.roundtableStyle = styleSelect.value;
+    renderMode();
+    await saveState2(state);
+  });
+  styleRow.append(styleSelect);
+  box.append(styleRow);
+  if (session.roundtableStyle === "debate") {
+    const activeProviders = state.settings.roundtableProviders.filter((id2) => providerById[id2]?.enabled);
+    for (const provider of activeProviders) {
+      const row = document.createElement("label");
+      row.textContent = providerLabel(provider);
+      const roleSelect = document.createElement("select");
+      roleSelect.className = "expert-select";
+      for (const [roleVal, roleText] of [["pro", "\u6B63\u65B9\uFF08\u7ACB\u8BBA\u8FA9\u62A4\uFF09"], ["con", "\u53CD\u65B9\uFF08\u8D28\u8BE2\u6311\u523A\uFF09"], ["judge", "\u72EC\u7ACB\u88C1\u5224\uFF08\u8BC4\u8BAE\u88C1\u51B3\uFF09"]]) {
+        const opt = document.createElement("option");
+        opt.value = roleVal;
+        opt.textContent = roleText;
+        roleSelect.append(opt);
+      }
+      roleSelect.value = resolveDebateRole(session, provider, activeProviders);
+      roleSelect.addEventListener("change", async () => {
+        session.debateRoles ??= {};
+        session.debateRoles[provider] = roleSelect.value;
+        await saveState2(state);
+      });
+      row.append(roleSelect);
+      box.append(row);
+    }
+  }
+  return box;
+}
 function renderMessages() {
   if (state.activeMode === "werewolf") {
     renderWerewolf();
@@ -5456,6 +6391,28 @@ function renderMessages() {
   }
   if (state.activeMode === "clocktower") {
     renderClocktower();
+    return;
+  }
+  if (state.activeMode === "undercover") {
+    renderUndercover();
+    return;
+  }
+  if (state.activeMode === "soup") {
+    renderSoup();
+    return;
+  }
+  if (state.activeMode === "leaderboard") {
+    renderLeaderboardView({
+      container: messagesEl,
+      state,
+      filter: leaderboardFilter,
+      onFilterChange: (next) => {
+        leaderboardFilter = next;
+        renderMessages();
+      },
+      providerIconUrl,
+      onToast: showComposerError
+    });
     return;
   }
   const session = activeSession();
@@ -5468,12 +6425,16 @@ function renderMessages() {
     }
     return;
   }
+  const wasNearBottom = isNearBottom();
   messagesEl.replaceChildren();
   if (!session.messages.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = session.mode === "qa" ? "\u540C\u65F6\u5411\u591A\u4E2A AI \u63D0\u95EE\uFF0C\u56DE\u590D\u4F1A\u6309\u6A21\u578B\u5206\u522B\u663E\u793A\u3002" : session.mode === "roundtable" ? "\u8F93\u5165\u95EE\u9898\u5E76\u8BBE\u7F6E\u8F6E\u6570\uFF0CAI \u4F1A\u6309\u8BBE\u7F6E\u987A\u5E8F\u4F9D\u6B21\u63A5\u529B\u3002" : "\u9009\u62E9\u4E13\u5BB6\u9884\u8BBE\u540E\u5F00\u59CB\u8BA8\u8BBA\u3002\u4E13\u5BB6\u63D0\u793A\u8BCD\u53EA\u5728\u5404\u6A21\u578B\u9996\u6B21\u53D1\u8A00\u65F6\u6CE8\u5165\uFF0C\u4E0D\u5199\u5165\u4F1A\u8BDD\u6B63\u6587\u3002";
+    empty.textContent = session.mode === "qa" ? "\u540C\u65F6\u5411\u591A\u4E2A AI \u63D0\u95EE\uFF0C\u56DE\u590D\u6309\u6A21\u578B\u5206\u522B\u5C55\u793A\uFF1B\u5B8C\u6210\u540E\u652F\u6301\u4E00\u952E\u300C\u6C47\u603B\u7ED3\u8BBA\u300D\u6216\u300C\u533F\u540D\u76F2\u8BC4\u300D\u3002" : session.mode === "roundtable" ? session.roundtableStyle === "debate" ? "\u6B63\u53CD\u65B9\u8FA9\u8BBA\u6A21\u5F0F\uFF1A\u5404\u6A21\u578B\u6309\u6B63\u65B9\u7ACB\u8BBA\u3001\u53CD\u65B9\u8D28\u8BE2\u4E0E\u72EC\u7ACB\u88C1\u5224\u6D41\u7A0B\u4EA4\u950B\u3002" : "\u8F93\u5165\u8BAE\u9898\u5E76\u8BBE\u7F6E\u8F6E\u6570\uFF0C\u53C2\u4E0E AI \u6309\u987A\u5E8F\u9605\u8BFB\u524D\u6587\u63A5\u529B\u8BA8\u8BBA\u3002" : "\u4E3A\u5404\u6A21\u578B\u5206\u914D\u4E13\u5C5E\u4E13\u5BB6\u8EAB\u4EFD\uFF0C\u6309\u987A\u5E8F\u534F\u4F5C\u8BC4\u5BA1\u6216\u62C6\u89E3\u590D\u6742\u4EFB\u52A1\u3002";
     messagesEl.appendChild(empty);
+    if (session.mode === "roundtable") {
+      messagesEl.append(renderDebateQuickSetup(session));
+    }
     if (session.mode === "expert") {
       const quick = document.createElement("section");
       quick.className = "expert-quick-setup";
@@ -5484,7 +6445,7 @@ function renderMessages() {
           if (presetId) state.settings.expertPresetByProvider[provider] = presetId;
           else delete state.settings.expertPresetByProvider[provider];
           syncBlankExpertSessionAssignments();
-          await saveState(state);
+          await saveState2(state);
         }));
         quick.append(label);
       }
@@ -5502,7 +6463,7 @@ function renderMessages() {
   }
   for (const message of session.messages) {
     const row = document.createElement("article");
-    row.className = `message-row ${message.role}`;
+    row.className = `message-row ${message.role}${message.kind ? " special-fullwidth" : ""}`;
     row.dataset.messageId = message.id;
     row.dataset.messageStatus = message.status ?? "";
     if (message.status !== "streaming") liveStreamText.delete(message.id);
@@ -5519,24 +6480,37 @@ function renderMessages() {
       meta.append(icon);
     }
     const author = document.createElement("span");
-    author.textContent = message.role === "user" ? "\u4F60" : providerDisplayLabel(session, message.provider);
+    author.textContent = message.role === "user" ? "\u4F60" : message.kind ? providerLabel(message.provider) : providerDisplayLabel(session, message.provider);
     meta.append(author);
     if (message.kind === "summary") {
       const tag2 = document.createElement("span");
       tag2.className = "summary-label";
       tag2.textContent = "\u6C47\u603B\u7ED3\u8BBA";
       meta.append(tag2);
+    } else if (message.kind === "blind_review") {
+      const tag2 = document.createElement("span");
+      tag2.className = "summary-label";
+      tag2.textContent = "\u533F\u540D\u76F2\u8BC4\u62A5\u544A";
+      meta.append(tag2);
     }
     const bubble = document.createElement("div");
     bubble.className = "message-bubble";
-    if (message.role === "assistant") {
-      bubble.innerHTML = renderMarkdown(displayText || (message.status === "pending" ? "\u2026" : ""));
-      decorateRenderedMarkdown(bubble);
-    } else {
-      const text2 = document.createElement("div");
-      text2.textContent = message.text;
-      bubble.append(text2);
+    if (message.kind === "blind_review" && message.blindMapping) {
+      const banner = document.createElement("div");
+      banner.className = "blind-mapping-banner";
+      const pairs = Object.entries(message.blindMapping).sort((a, b) => a[0].localeCompare(b[0])).map(([code, pid]) => `\u5019\u9009 ${code} = ${providerLabel(pid)}`).join(" \xB7 ");
+      banner.textContent = `\u{1F3F7} \u76F2\u8BC4\u7F16\u53F7\u63ED\u6653\uFF1A${pairs}`;
+      bubble.append(banner);
     }
+    const contentBox = document.createElement("div");
+    contentBox.className = "message-bubble-content";
+    if (message.role === "assistant") {
+      contentBox.innerHTML = renderMarkdown(displayText || (message.status === "pending" ? "\u2026" : ""));
+      decorateRenderedMarkdown(contentBox);
+    } else {
+      contentBox.textContent = message.text;
+    }
+    bubble.append(contentBox);
     if (message.attachments?.length) {
       const files = document.createElement("div");
       files.className = "message-status";
@@ -5570,9 +6544,7 @@ function renderMessages() {
     }
     messagesEl.append(row);
   }
-  requestAnimationFrame(() => {
-    messagesEl.scrollTop = messagesEl.scrollHeight;
-  });
+  maybeScrollBottom(wasNearBottom);
 }
 function renderSequentialControls() {
   const session = activeSession();
@@ -5580,6 +6552,12 @@ function renderSequentialControls() {
   const rounds = Math.max(1, Math.min(99, Number(session.rounds) || 1));
   roundNumber.value = String(rounds);
   roundRange.value = String(Math.min(8, rounds));
+  el("checkpointModeSelect").value = session.checkpointMode ?? "off";
+  const styleWrap = el("roundtableStyleWrap");
+  styleWrap.classList.toggle("hidden", session.mode !== "roundtable");
+  if (session.mode === "roundtable") {
+    el("roundtableStyleSelect").value = session.roundtableStyle ?? "free";
+  }
   const execution = session.execution;
   roundActionButton.textContent = execution?.status === "running" ? "\u4E2D\u65AD" : execution?.status === "paused" ? "\u7EE7\u7EED" : "\u5F00\u59CB";
   roundActionButton.classList.toggle("danger", execution?.status === "running");
@@ -5588,9 +6566,15 @@ function renderSequentialControls() {
     const provider = operation?.provider ?? execution.providers[execution.providerIndex];
     roundtableStatus.textContent = `${provider ? `\u6B63\u5728\u7B49\u5F85 ${providerDisplayLabel(session, provider)}` : "\u51C6\u5907\u4E2D"} \xB7 ${execution.roundIndex + 1}/${execution.targetRounds} \u8F6E`;
   } else if (execution?.status === "paused") {
-    roundtableStatus.textContent = `\u5DF2\u4E2D\u65AD\uFF0C\u53EF\u7EE7\u7EED \xB7 ${Math.min(execution.roundIndex + 1, execution.targetRounds)}/${execution.targetRounds} \u8F6E`;
+    const nextProvider = execution.providers[execution.providerIndex];
+    if (execution.pausedAtCheckpoint) {
+      roundtableStatus.textContent = `\u23F8 \u68C0\u67E5\u70B9\u5F85\u62CD\u677F\uFF08\u4E0B\u4E00\u4F4D\uFF1A${providerDisplayLabel(session, nextProvider)}\uFF09`;
+      messageInput.placeholder = "\u53EF\u9009\uFF1A\u8F93\u5165\u62CD\u677F\u610F\u89C1\u6216\u8865\u5145\u65B9\u5411\uFF0C\u70B9\u300C\u7EE7\u7EED\u300D\u63A8\u8FDB\u4E0B\u4E00\u4F4D\u2026";
+    } else {
+      roundtableStatus.textContent = `\u5DF2\u6682\u505C\uFF0C\u53EF\u7EE7\u7EED \xB7 ${Math.min(execution.roundIndex + 1, execution.targetRounds)}/${execution.targetRounds} \u8F6E`;
+    }
   } else {
-    roundtableStatus.textContent = "\u5F85\u5F00\u59CB";
+    roundtableStatus.textContent = session.mode === "roundtable" && session.roundtableStyle === "debate" ? "\u6B63\u53CD\u8FA9\u8BBA \xB7 \u5F85\u5F00\u59CB" : "\u5F85\u5F00\u59CB";
   }
 }
 var pendingGameLaunch;
@@ -5611,9 +6595,9 @@ function privateGameErrorSummary(error) {
     return "AI \u5DF2\u8FD4\u56DE\u6587\u5B57\uFF0C\u4F46\u884C\u52A8\u683C\u5F0F\u65E0\u6CD5\u6309\u6E38\u620F\u89C4\u5219\u7ED3\u7B97\uFF1B\u5DF2\u6682\u505C\uFF0C\u8BF7\u68C0\u67E5\u6A21\u578B\u8F93\u51FA\u540E\u7EE7\u7EED\u3002";
   }
   if (error && /未确认|超时|无响应|等待|发送阶段/.test(error)) {
-    return "AI \u7F51\u9875\u56DE\u590D\u672A\u80FD\u5B8C\u6210\u540E\u53F0\u786E\u8BA4\uFF1B\u5DF2\u6682\u505C\u3002\u7F51\u9875\u51FA\u73B0\u6587\u5B57\u4E0D\u4EE3\u8868\u6269\u5C55\u5DF2\u6536\u5230\u6700\u7EC8\u7ED3\u679C\u3002";
+    return "AI \u7F51\u9875\u56DE\u590D\u672A\u80FD\u5B8C\u6210\u540E\u53F0\u786E\u8BA4\uFF1B\u5DF2\u6682\u505C\u3002";
   }
-  return "\u540E\u53F0 AI \u64CD\u4F5C\u5F02\u5E38\uFF0C\u5DF2\u6682\u505C\u672C\u5C40\uFF1B\u8BF7\u68C0\u67E5\u6A21\u578B\u7F51\u9875\u8FDE\u63A5\u72B6\u6001\u540E\u7EE7\u7EED\u3002";
+  return error || "\u540E\u53F0 AI \u64CD\u4F5C\u5F02\u5E38\uFF0C\u5DF2\u6682\u505C\u672C\u5C40\uFF1B\u8BF7\u68C0\u67E5\u6A21\u578B\u7F51\u9875\u8FDE\u63A5\u72B6\u6001\u540E\u7EE7\u7EED\u3002";
 }
 function renderWerewolfControls() {
   const game = activeWerewolfGame();
@@ -5625,7 +6609,7 @@ function renderWerewolfControls() {
   const textTurn = humanTextTurn(game?.pendingHumanAction);
   composer.classList.toggle("hidden", !textTurn);
   composer.classList.toggle("werewolf-human-composer", textTurn);
-  attachButton.classList.toggle("hidden", true);
+  attachButton.classList.add("hidden");
   qaSendButton.classList.add("hidden");
   humanSend.classList.toggle("hidden", !textTurn);
   attachmentTray.classList.add("hidden");
@@ -5657,14 +6641,16 @@ async function handleWerewolfAction() {
       const needed = setup.playerCount - (setup.includeHuman ? 1 : 0);
       const providers = state.settings.werewolfProviders.filter((provider) => providerById[provider]?.enabled);
       if (providers.length < needed) return showComposerError(`\u5F53\u524D ${setup.playerCount} \u4EBA\u914D\u7F6E\u81F3\u5C11\u9700\u8981 ${needed} \u4E2A\u5DF2\u63A5\u5165 AI \u6A21\u578B`);
+      const selectedProviders = providers.slice(0, needed);
       launch = { mode: "werewolf", cancelRequested: false };
       pendingGameLaunch = launch;
       renderWerewolfControls();
-      await refreshProviderAvailability(providers.slice(0, needed), false);
+      await refreshProviderAvailability(selectedProviders, false);
       if (launch.cancelRequested) return;
+      rejectKnownBrokenProviders(selectedProviders);
       const normalized = {
         ...setup,
-        providerIds: providers,
+        providerIds: selectedProviders,
         presetId: `werewolf-v1-${setup.playerCount}`
       };
       const response = await runtimeMessage({ type: "CREATE_WEREWOLF_GAME", setup: normalized });
@@ -5722,7 +6708,7 @@ function renderClocktowerControls() {
   const textTurn = clocktowerHumanTextTurn(game?.pendingHumanAction);
   composer.classList.toggle("hidden", !textTurn);
   composer.classList.toggle("werewolf-human-composer", textTurn);
-  attachButton.classList.toggle("hidden", true);
+  attachButton.classList.add("hidden");
   qaSendButton.classList.add("hidden");
   humanSend.classList.toggle("hidden", !textTurn);
   attachmentTray.classList.add("hidden");
@@ -5754,14 +6740,14 @@ async function handleClocktowerAction() {
       const needed = setup.playerCount - (setup.includeHuman ? 1 : 0);
       const providers = state.settings.clocktowerProviders.filter((provider) => providerById[provider]?.enabled);
       if (providers.length < needed) return showComposerError(`\u5F53\u524D ${setup.playerCount} \u4EBA\u914D\u7F6E\u81F3\u5C11\u9700\u8981 ${needed} \u4E2A\u5DF2\u63A5\u5165 AI \u6A21\u578B`);
-      const selectedProviders2 = providers.slice(0, needed);
+      const selectedProviders = providers.slice(0, needed);
       launch = { mode: "clocktower", cancelRequested: false };
       pendingGameLaunch = launch;
       renderClocktowerControls();
-      await refreshProviderAvailability(selectedProviders2, false);
+      await refreshProviderAvailability(selectedProviders, false);
       if (launch.cancelRequested) return;
-      rejectKnownBrokenProviders(selectedProviders2);
-      const normalized = { ...setup, providerIds: selectedProviders2 };
+      rejectKnownBrokenProviders(selectedProviders);
+      const normalized = { ...setup, providerIds: selectedProviders };
       const response = await runtimeMessage({ type: "CREATE_CLOCKTOWER_GAME", setup: normalized });
       state.activeClocktowerGameId = response.gameId;
       launch.gameId = response.gameId;
@@ -5822,26 +6808,256 @@ async function handleClocktowerHumanTextSend() {
   }
   await submitClocktowerHumanAction({ text: text2 });
 }
+function renderUndercoverControls() {
+  const game = activeUndercoverGame();
+  const actionButton = el("undercoverActionButton");
+  const status = el("undercoverStatus");
+  const composer = el("composer");
+  const humanSend = el("undercoverHumanSendButton");
+  const textTurn = Boolean(game?.pendingHumanAction && !game.pendingHumanAction.expectedActions.length);
+  composer.classList.toggle("hidden", !textTurn);
+  composer.classList.toggle("werewolf-human-composer", textTurn);
+  el("attachButton").classList.add("hidden");
+  qaSendButton.classList.add("hidden");
+  humanSend.classList.toggle("hidden", !textTurn);
+  attachmentTray.classList.add("hidden");
+  messageInput.placeholder = "\u8F93\u5165 1\u20132 \u53E5\u5BF9\u8BCD\u8BED\u7684\u63CF\u8FF0\uFF08\u5207\u52FF\u76F4\u63A5\u8BF4\u51FA\u539F\u8BCD\uFF09\u2026";
+  if (gameLaunchButton("undercover", actionButton, status)) return;
+  if (!game) {
+    actionButton.textContent = "\u5F00\u59CB";
+    actionButton.classList.remove("danger");
+    status.textContent = `${state.undercoverSetup.playerCount} \u4EBA\u5C40 \xB7 \u5F85\u5F00\u59CB`;
+    return;
+  }
+  actionButton.textContent = game.status === "running" || game.status === "waiting_human" ? "\u4E2D\u65AD" : game.status === "paused" || game.status === "error" ? "\u7EE7\u7EED" : game.status === "ended" ? "\u65B0\u5C40" : "\u5F00\u59CB";
+  actionButton.classList.toggle("danger", game.status === "running" || game.status === "waiting_human");
+  status.textContent = undercoverStatusLabel(game);
+}
+async function handleUndercoverAction() {
+  if (pendingGameLaunch?.mode === "undercover") {
+    pendingGameLaunch.cancelRequested = true;
+    renderUndercoverControls();
+    return;
+  }
+  if (pendingGameLaunch) return;
+  const game = activeUndercoverGame();
+  let launch;
+  try {
+    if (!game) {
+      const setup = state.undercoverSetup;
+      const needed = setup.playerCount - (setup.includeHuman ? 1 : 0);
+      const providers = state.settings.undercoverProviders.filter((id2) => providerById[id2]?.enabled);
+      if (providers.length < needed) return showComposerError(`\u5F53\u524D ${setup.playerCount} \u4EBA\u5C40\u81F3\u5C11\u9700\u8981 ${needed} \u4E2A\u53EF\u7528 AI \u6A21\u578B`);
+      const selected = providers.slice(0, needed);
+      launch = { mode: "undercover", cancelRequested: false };
+      pendingGameLaunch = launch;
+      renderUndercoverControls();
+      await refreshProviderAvailability(selected, false);
+      if (launch.cancelRequested) return;
+      rejectKnownBrokenProviders(selected);
+      const created = await runtimeMessage({
+        type: "CREATE_UNDERCOVER_GAME",
+        setup: { ...setup, providerIds: selected }
+      });
+      state.activeUndercoverGameId = created.gameId;
+      launch.gameId = created.gameId;
+      if (launch.cancelRequested) {
+        await runtimeMessage({ type: "DELETE_UNDERCOVER_GAME", gameId: created.gameId });
+        state.activeUndercoverGameId = void 0;
+        return;
+      }
+      await runtimeMessage({ type: "START_UNDERCOVER_GAME", gameId: created.gameId });
+      if (launch.cancelRequested) await runtimeMessage({ type: "INTERRUPT_UNDERCOVER_GAME", gameId: created.gameId });
+      return;
+    }
+    if (game.status === "running" || game.status === "waiting_human") {
+      await runtimeMessage({ type: "INTERRUPT_UNDERCOVER_GAME", gameId: game.id });
+      return;
+    }
+    if (game.status === "error" && game.phase === "setup") {
+      launch = { mode: "undercover", cancelRequested: false, gameId: game.id };
+      pendingGameLaunch = launch;
+      renderUndercoverControls();
+      await runtimeMessage({ type: "START_UNDERCOVER_GAME", gameId: game.id });
+      return;
+    }
+    if (game.status === "paused" || game.status === "error") {
+      await runtimeMessage({ type: "RESUME_UNDERCOVER_GAME", gameId: game.id });
+      return;
+    }
+    if (game.status === "ended") {
+      await runtimeMessage({ type: "SET_ACTIVE_UNDERCOVER_GAME" });
+      state.activeUndercoverGameId = void 0;
+      renderMode();
+      return;
+    }
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  } finally {
+    if (launch && pendingGameLaunch === launch) pendingGameLaunch = void 0;
+    if (state.activeMode === "undercover") renderUndercoverControls();
+  }
+}
+async function handleUndercoverHumanTextSend() {
+  const game = activeUndercoverGame();
+  if (!game?.pendingHumanAction || game.pendingHumanAction.expectedActions.length > 0) return;
+  const text2 = messageInput.value.trim();
+  if (!text2) return showComposerError("\u8BF7\u8F93\u5165\u4F60\u7684\u8BCD\u8BED\u63CF\u8FF0");
+  forceNextScrollBottom = true;
+  try {
+    await runtimeMessage({ type: "SUBMIT_UNDERCOVER_HUMAN_ACTION", gameId: game.id, submission: { text: text2 } });
+    clearComposer();
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  }
+}
+function renderSoupControls() {
+  const game = activeSoupGame();
+  const actionButton = el("soupActionButton");
+  const status = el("soupStatus");
+  const composer = el("composer");
+  const sendGroup = el("soupHumanSendGroup");
+  const askButton = el("soupAskButton");
+  const textTurn = Boolean(game?.pendingHumanAction);
+  composer.classList.toggle("hidden", !textTurn);
+  composer.classList.toggle("werewolf-human-composer", textTurn);
+  el("attachButton").classList.add("hidden");
+  qaSendButton.classList.add("hidden");
+  sendGroup.classList.toggle("hidden", !textTurn);
+  askButton.classList.toggle("hidden", game?.pendingHumanAction?.kind === "final_solve");
+  attachmentTray.classList.add("hidden");
+  messageInput.placeholder = game?.pendingHumanAction?.kind === "final_solve" ? "\u5E38\u89C4\u63D0\u95EE\u5DF2\u7528\u5B8C\uFF0C\u8BF7\u5199\u51FA\u4F60\u8FD8\u539F\u7684\u5B8C\u6574\u6C64\u5E95\u771F\u76F8\u2026" : "\u8F93\u5165\u4E00\u4E2A\u300C\u662F/\u4E0D\u662F\u300D\u95EE\u9898\uFF0C\u6216\u5199\u5B8C\u6574\u771F\u76F8\u70B9\u300C\u7834\u6848\u300D\u2026";
+  if (gameLaunchButton("soup", actionButton, status)) return;
+  if (!game) {
+    actionButton.textContent = "\u5F00\u59CB";
+    actionButton.classList.remove("danger");
+    status.textContent = `\u6C64\u4E3B ${providerLabel(state.soupSetup.hostProviderId)} \xB7 \u5F85\u5F00\u59CB`;
+    return;
+  }
+  actionButton.textContent = game.status === "running" || game.status === "waiting_human" ? "\u4E2D\u65AD" : game.status === "paused" || game.status === "error" ? "\u7EE7\u7EED" : game.status === "ended" ? "\u65B0\u5C40" : "\u5F00\u59CB";
+  actionButton.classList.toggle("danger", game.status === "running" || game.status === "waiting_human");
+  status.textContent = soupStatusLabel(game);
+}
+async function handleSoupAction() {
+  if (pendingGameLaunch?.mode === "soup") {
+    pendingGameLaunch.cancelRequested = true;
+    renderSoupControls();
+    return;
+  }
+  if (pendingGameLaunch) return;
+  const game = activeSoupGame();
+  let launch;
+  try {
+    if (!game) {
+      const setup = state.soupSetup;
+      const neededDet = setup.detectiveCount - (setup.includeHuman ? 1 : 0);
+      const detPool = state.settings.soupProviders.filter((id2) => providerById[id2]?.enabled && id2 !== setup.hostProviderId);
+      if (detPool.length < neededDet) {
+        return showComposerError(`\u6D77\u9F9F\u6C64\u9700\u8981\u6C64\u4E3B\uFF08${providerLabel(setup.hostProviderId)}\uFF09\u4E4B\u5916\u81F3\u5C11 ${neededDet} \u4E2A\u4E0D\u540C\u7684\u4FA6\u63A2\u6A21\u578B`);
+      }
+      const selectedDet = detPool.slice(0, neededDet);
+      const allProviders = [setup.hostProviderId, ...selectedDet];
+      launch = { mode: "soup", cancelRequested: false };
+      pendingGameLaunch = launch;
+      renderSoupControls();
+      await refreshProviderAvailability(allProviders, false);
+      if (launch.cancelRequested) return;
+      rejectKnownBrokenProviders(allProviders);
+      const created = await runtimeMessage({
+        type: "CREATE_SOUP_GAME",
+        setup: { ...setup, detectiveProviderIds: selectedDet }
+      });
+      state.activeSoupGameId = created.gameId;
+      launch.gameId = created.gameId;
+      if (launch.cancelRequested) {
+        await runtimeMessage({ type: "DELETE_SOUP_GAME", gameId: created.gameId });
+        state.activeSoupGameId = void 0;
+        return;
+      }
+      await runtimeMessage({ type: "START_SOUP_GAME", gameId: created.gameId });
+      if (launch.cancelRequested) await runtimeMessage({ type: "INTERRUPT_SOUP_GAME", gameId: created.gameId });
+      return;
+    }
+    if (game.status === "running" || game.status === "waiting_human") {
+      await runtimeMessage({ type: "INTERRUPT_SOUP_GAME", gameId: game.id });
+      return;
+    }
+    if (game.status === "error" && game.phase === "setup") {
+      launch = { mode: "soup", cancelRequested: false, gameId: game.id };
+      pendingGameLaunch = launch;
+      renderSoupControls();
+      await runtimeMessage({ type: "START_SOUP_GAME", gameId: game.id });
+      return;
+    }
+    if (game.status === "paused" || game.status === "error") {
+      await runtimeMessage({ type: "RESUME_SOUP_GAME", gameId: game.id });
+      return;
+    }
+    if (game.status === "ended") {
+      await runtimeMessage({ type: "SET_ACTIVE_SOUP_GAME" });
+      state.activeSoupGameId = void 0;
+      renderMode();
+      return;
+    }
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  } finally {
+    if (launch && pendingGameLaunch === launch) pendingGameLaunch = void 0;
+    if (state.activeMode === "soup") renderSoupControls();
+  }
+}
+async function handleSoupHumanSend(isSolveAttempt) {
+  const game = activeSoupGame();
+  if (!game?.pendingHumanAction) return;
+  const text2 = messageInput.value.trim();
+  if (!text2) return showComposerError(isSolveAttempt ? "\u8BF7\u8F93\u5165\u5B8C\u6574\u7684\u6C64\u5E95\u8FD8\u539F\u5185\u5BB9" : "\u8BF7\u8F93\u5165\u4F60\u7684\u95EE\u9898");
+  forceNextScrollBottom = true;
+  try {
+    await runtimeMessage({ type: "SUBMIT_SOUP_HUMAN_ACTION", gameId: game.id, submission: { text: text2, isSolveAttempt } });
+    clearComposer();
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  }
+}
 function renderMode() {
+  const gameFamily = isGameSubMode(state.activeMode);
   document.body.dataset.mode = state.activeMode;
-  document.querySelectorAll(".mode-tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.mode === state.activeMode));
+  document.querySelectorAll(".mode-tab").forEach((tab) => {
+    const tabMode = tab.dataset.mode;
+    tab.classList.toggle("active", tabMode === "games" ? gameFamily : tabMode === state.activeMode);
+  });
+  const gameSubnav = el("gameSubnav");
+  gameSubnav.classList.toggle("hidden", !gameFamily);
+  if (gameFamily) {
+    document.querySelectorAll(".game-subtab[data-game-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.gameMode === state.activeMode);
+    });
+  }
   const sequential = isSequentialMode(state.activeMode);
   const werewolf = state.activeMode === "werewolf";
   const clocktower = state.activeMode === "clocktower";
+  const undercover = state.activeMode === "undercover";
+  const soup = state.activeMode === "soup";
+  const leaderboard = state.activeMode === "leaderboard";
+  el("composerDock").classList.toggle("hidden", leaderboard);
   roundControls.classList.toggle("hidden", !sequential);
   el("werewolfControls").classList.toggle("hidden", !werewolf);
   el("clocktowerControls").classList.toggle("hidden", !clocktower);
-  qaSendButton.classList.toggle("hidden", sequential || werewolf || clocktower);
+  el("undercoverControls").classList.toggle("hidden", !undercover);
+  el("soupControls").classList.toggle("hidden", !soup);
+  qaSendButton.classList.toggle("hidden", sequential || gameFamily);
   el("werewolfHumanSendButton").classList.add("hidden");
   el("clocktowerHumanSendButton").classList.add("hidden");
-  if (!werewolf && !clocktower) {
-    el("composer").classList.remove("hidden");
+  el("undercoverHumanSendButton").classList.add("hidden");
+  el("soupHumanSendGroup").classList.add("hidden");
+  if (!gameFamily) {
+    el("composer").classList.remove("hidden", "werewolf-human-composer");
     el("attachButton").classList.remove("hidden");
     messageInput.placeholder = "\u8F93\u5165\u6D88\u606F\uFF0C\u6216\u7C98\u8D34\u56FE\u7247/\u9644\u4EF6\u2026";
   }
-  el("newConversationButton").title = state.activeMode === "werewolf" ? "\u65B0\u72FC\u4EBA\u6740\u5BF9\u5C40" : state.activeMode === "clocktower" ? "\u65B0\u8FF7\u96FE\u8BAE\u4F1A\u5BF9\u5C40" : `\u65B0${modeLabel(state.activeMode)}\u4F1A\u8BDD`;
+  el("newConversationButton").title = gameFamily ? `\u65B0${modeLabel(state.activeMode === "leaderboard" ? "werewolf" : state.activeMode)}\u5BF9\u5C40` : `\u65B0${modeLabel(state.activeMode)}\u4F1A\u8BDD`;
   renderMessages();
-  if (!sequential && !werewolf && !clocktower) {
+  if (state.activeMode === "qa") {
     const pending = Object.keys(activeSession().pendingOperations ?? {}).length > 0;
     qaSendButton.textContent = pending ? "\u4E2D\u65AD" : "\u53D1\u9001";
     qaSendButton.setAttribute("aria-label", pending ? "\u4E2D\u65AD\u672C\u8F6E AI \u5BF9\u8BDD" : "\u53D1\u9001");
@@ -5851,6 +7067,8 @@ function renderMode() {
   renderSummaryControls();
   if (werewolf) renderWerewolfControls();
   if (clocktower) renderClocktowerControls();
+  if (undercover) renderUndercoverControls();
+  if (soup) renderSoupControls();
 }
 function renderSummaryControls() {
   const controls = el("summaryControls");
@@ -5859,21 +7077,23 @@ function renderSummaryControls() {
     return;
   }
   const session = activeSession();
-  const done = session.messages.filter((message) => message.role === "assistant" && message.status === "completed" && message.text.trim() && message.kind !== "summary");
+  const done = session.messages.filter((message) => message.role === "assistant" && message.status === "completed" && message.text.trim() && !message.kind);
   const busy = Object.keys(session.pendingOperations ?? {}).length > 0 || session.execution?.status === "running";
   controls.classList.toggle("hidden", done.length < 2 || busy);
   if (done.length < 2 || busy) return;
   const select = el("summaryProviderSelect");
   const selected = select.value;
-  const providers = [...new Set(done.map((message) => message.provider).filter((id2) => Boolean(id2)))];
+  const completedProviders = [...new Set(done.map((message) => message.provider).filter((id2) => Boolean(id2)))];
+  const allEnabled = PROVIDERS.filter((p) => p.enabled).map((p) => p.id);
+  const ordered = [...completedProviders, ...allEnabled.filter((id2) => !completedProviders.includes(id2))];
   select.replaceChildren();
-  for (const provider of providers) {
+  for (const provider of ordered) {
     const option = document.createElement("option");
     option.value = provider;
     option.textContent = providerLabel(provider);
     select.append(option);
   }
-  if (providers.includes(selected)) select.value = selected;
+  if (ordered.includes(selected)) select.value = selected;
 }
 function renderAttachmentTray() {
   attachmentTray.replaceChildren();
@@ -5984,17 +7204,18 @@ async function handleQaSend() {
   const payload = takeComposerPayload();
   if (!payload) return;
   const session = activeSession();
-  const selectedProviders2 = state.settings.qaProviders.filter((provider) => providerById[provider].enabled);
-  if (!selectedProviders2.length) return showComposerError("\u8BF7\u5148\u5728\u8BBE\u7F6E\u91CC\u9009\u62E9\u81F3\u5C11\u4E00\u4E2A\u5DF2\u63A5\u5165\u6A21\u578B");
-  const providers = compatibleAttachmentProviders(selectedProviders2, payload);
+  const selectedProviders = state.settings.qaProviders.filter((provider) => providerById[provider].enabled);
+  if (!selectedProviders.length) return showComposerError("\u8BF7\u5148\u5728\u8BBE\u7F6E\u91CC\u9009\u62E9\u81F3\u5C11\u4E00\u4E2A\u5DF2\u63A5\u5165\u6A21\u578B");
+  const providers = compatibleAttachmentProviders(selectedProviders, payload);
   if (!providers.length) return showComposerError("\u6240\u9009\u6A21\u578B\u65E0\u6CD5\u4E0A\u4F20\u9644\u4EF6\uFF0C\u8BF7\u66F4\u6362\u6A21\u578B\u6216\u9644\u5E26\u6587\u5B57");
-  await refreshProviderAvailability(providers, false);
+  void refreshProviderAvailability(providers, false);
   session.messages.push({ id: id("msg"), role: "user", text: payload.text, attachments: attachmentMetadata(payload), createdAt: Date.now(), status: "completed" });
   if (session.title === "\u65B0\u4F1A\u8BDD") session.title = deriveTitle(payload);
   touchSession(session);
+  forceNextScrollBottom = true;
   clearComposer();
   renderMessages();
-  await saveState(state);
+  await saveState2(state);
   try {
     await runtimeMessage({ type: "START_QA_SESSION", sessionId: session.id, providers, payload });
   } catch (error) {
@@ -6011,7 +7232,7 @@ async function handleSequentialAction() {
   if (session.execution?.status === "paused") {
     const supplementalPayload = takeComposerPayload();
     try {
-      await refreshProviderAvailability(session.execution.providers, false);
+      forceNextScrollBottom = true;
       await runtimeMessage({
         type: "RESUME_SEQUENTIAL_SESSION",
         sessionId: session.id,
@@ -6028,7 +7249,7 @@ async function handleSequentialAction() {
   const providers = providersForMode(session.mode).filter((provider) => providerById[provider].enabled);
   if (providers.length < 2) return showComposerError(`${modeLabel(session.mode)}\u81F3\u5C11\u9009\u62E9\u4E24\u4E2A\u5DF2\u63A5\u5165\u6A21\u578B`);
   if (!compatibleAttachmentProviders(providers, payload).length) return showComposerError("\u6240\u9009\u6A21\u578B\u65E0\u6CD5\u4E0A\u4F20\u9644\u4EF6\uFF0C\u8BF7\u66F4\u6362\u6A21\u578B\u6216\u9644\u5E26\u6587\u5B57");
-  await refreshProviderAvailability(providers, false);
+  void refreshProviderAvailability(providers, false);
   if (session.mode === "expert" && session.messages.length === 0) {
     session.expertAssignments = captureExpertAssignments();
     session.expertInitializedProviders = [];
@@ -6036,10 +7257,11 @@ async function handleSequentialAction() {
   session.messages.push({ id: id("msg"), role: "user", text: payload.text, attachments: attachmentMetadata(payload), createdAt: Date.now(), status: "completed" });
   if (session.title === "\u65B0\u4F1A\u8BDD") session.title = deriveTitle(payload);
   touchSession(session);
+  forceNextScrollBottom = true;
   clearComposer();
   renderMessages();
   renderSequentialControls();
-  await saveState(state);
+  await saveState2(state);
   try {
     await runtimeMessage({
       type: "START_SEQUENTIAL_SESSION",
@@ -6052,11 +7274,13 @@ async function handleSequentialAction() {
     showComposerError(error instanceof Error ? error.message : String(error));
   }
 }
+var toastTimer;
 function showComposerError(text2) {
   const toast = el("toast");
   toast.textContent = text2;
   toast.classList.remove("hidden");
-  window.setTimeout(() => {
+  if (toastTimer !== void 0) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
     toast.classList.add("hidden");
   }, 4e3);
 }
@@ -6079,8 +7303,9 @@ function providerOptionBase(providerId, checked) {
   const statusDot = document.createElement("span");
   const statusState = availability?.state ?? "unknown";
   statusDot.className = `provider-status-dot ${statusState}`;
-  statusDot.setAttribute("aria-label", availability?.reason ?? (statusState === "ready" ? "\u5DF2\u767B\u5F55\uFF0C\u53EF\u7528" : statusState === "error" ? "\u4E0D\u53EF\u7528\u6216\u672A\u767B\u5F55" : "\u672A\u68C0\u6D4B\u6216\u9875\u9762\u672A\u6253\u5F00"));
-  statusDot.title = availability?.reason ?? (statusState === "ready" ? "\u5DF2\u767B\u5F55\uFF0C\u53EF\u7528" : statusState === "error" ? "\u4E0D\u53EF\u7528\u6216\u672A\u767B\u5F55" : "\u672A\u68C0\u6D4B\u6216\u9875\u9762\u672A\u6253\u5F00");
+  const tip = availability?.reason ?? (statusState === "ready" ? "\u5DF2\u767B\u5F55\uFF0C\u53EF\u7528" : statusState === "error" ? "\u4E0D\u53EF\u7528\u6216\u672A\u767B\u5F55" : "\u672A\u68C0\u6D4B\u6216\u9875\u9762\u672A\u6253\u5F00");
+  statusDot.setAttribute("aria-label", tip);
+  statusDot.title = tip;
   row.append(checkbox, icon, name, statusDot);
   if (!provider.enabled) {
     const badge = document.createElement("small");
@@ -6110,6 +7335,59 @@ function createPresetSelect(selectedId, title, onChange) {
   });
   return select;
 }
+function renderOrderedProviderChecklist(containerId, getList, setList, extraControl) {
+  const container = el(containerId);
+  container.replaceChildren();
+  const selected = getList();
+  const ordered = [
+    ...selected.map((pid) => providerById[pid]).filter(Boolean),
+    ...PROVIDERS.filter((p) => !selected.includes(p.id))
+  ];
+  for (const provider of ordered) {
+    const { row, checkbox } = providerOptionBase(provider.id, selected.includes(provider.id));
+    checkbox.addEventListener("change", async () => {
+      const next = [...getList()];
+      if (checkbox.checked && !next.includes(provider.id)) next.push(provider.id);
+      if (!checkbox.checked) {
+        const idx = next.indexOf(provider.id);
+        if (idx >= 0) next.splice(idx, 1);
+      }
+      await setList(next);
+      renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
+    });
+    const extra = extraControl?.(provider.id);
+    if (extra) row.append(extra);
+    if (provider.enabled && checkbox.checked) {
+      const index = getList().indexOf(provider.id);
+      const up = document.createElement("button");
+      up.type = "button";
+      up.className = "order-button";
+      up.textContent = "\u2191";
+      up.disabled = index <= 0;
+      up.addEventListener("click", async () => {
+        if (index <= 0) return;
+        const next = [...getList()];
+        [next[index - 1], next[index]] = [next[index], next[index - 1]];
+        await setList(next);
+        renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
+      });
+      const down = document.createElement("button");
+      down.type = "button";
+      down.className = "order-button";
+      down.textContent = "\u2193";
+      down.disabled = index < 0 || index >= getList().length - 1;
+      down.addEventListener("click", async () => {
+        if (index < 0 || index >= getList().length - 1) return;
+        const next = [...getList()];
+        [next[index + 1], next[index]] = [next[index], next[index + 1]];
+        await setList(next);
+        renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
+      });
+      row.append(up, down);
+    }
+    container.append(row);
+  }
+}
 function renderQaSettings() {
   const container = el("qaProviderSettings");
   container.replaceChildren();
@@ -6119,118 +7397,50 @@ function renderQaSettings() {
       const set = new Set(state.settings.qaProviders);
       checkbox.checked ? set.add(provider.id) : set.delete(provider.id);
       state.settings.qaProviders = PROVIDERS.map((item) => item.id).filter((providerId) => set.has(providerId));
-      await saveState(state);
+      await saveState2(state);
     });
     if (provider.enabled) {
       row.append(createPresetSelect(state.settings.qaPresetByProvider[provider.id], `${provider.label} \u5BF9\u8BDD\u9884\u8BBE`, async (presetId) => {
         if (presetId) state.settings.qaPresetByProvider[provider.id] = presetId;
         else delete state.settings.qaPresetByProvider[provider.id];
-        await saveState(state);
+        await saveState2(state);
       }));
     }
     container.append(row);
   }
-}
-function selectedProviders(mode) {
-  void mode;
-  return state.settings.roundtableProviders;
-}
-function setSelectedProviders(mode, providers) {
-  void mode;
-  state.settings.roundtableProviders = providers;
 }
 function syncBlankExpertSessionAssignments() {
   const session = ensureActiveSession("expert");
   if (!session.messages.length) session.expertAssignments = captureExpertAssignments();
 }
-function renderSequentialSettings(mode, containerId) {
-  const container = el(containerId);
-  container.replaceChildren();
-  const selected = selectedProviders(mode);
-  const ordered = [...selected.map((providerId) => providerById[providerId]).filter(Boolean), ...PROVIDERS.filter((provider) => !selected.includes(provider.id))];
-  for (const provider of ordered) {
-    const { row, checkbox } = providerOptionBase(provider.id, selected.includes(provider.id));
-    checkbox.addEventListener("change", async () => {
-      const next = [...selectedProviders(mode)];
-      if (checkbox.checked && !next.includes(provider.id)) next.push(provider.id);
-      if (!checkbox.checked) {
-        const index = next.indexOf(provider.id);
-        if (index >= 0) next.splice(index, 1);
-      }
-      setSelectedProviders(mode, next);
-      syncBlankExpertSessionAssignments();
-      await saveState(state);
-      renderSequentialSettings(mode, containerId);
-    });
-    if (provider.enabled) {
-      row.append(createPresetSelect(state.settings.expertPresetByProvider[provider.id], `${provider.label} \u4E13\u5BB6\u9884\u8BBE`, async (presetId) => {
-        if (presetId) state.settings.expertPresetByProvider[provider.id] = presetId;
-        else delete state.settings.expertPresetByProvider[provider.id];
-        syncBlankExpertSessionAssignments();
-        await saveState(state);
-      }));
-    }
-    if (provider.enabled && checkbox.checked) {
-      const index = selectedProviders(mode).indexOf(provider.id);
-      const up = document.createElement("button");
-      up.type = "button";
-      up.className = "order-button";
-      up.textContent = "\u2191";
-      up.title = "\u63D0\u524D\u53D1\u8A00";
-      up.disabled = index <= 0;
-      up.addEventListener("click", async () => {
-        if (index <= 0) return;
-        const next = [...selectedProviders(mode)];
-        [next[index - 1], next[index]] = [next[index], next[index - 1]];
-        setSelectedProviders(mode, next);
-        await saveState(state);
-        renderSequentialSettings(mode, containerId);
-      });
-      const down = document.createElement("button");
-      down.type = "button";
-      down.className = "order-button";
-      down.textContent = "\u2193";
-      down.title = "\u5EF6\u540E\u53D1\u8A00";
-      down.disabled = index < 0 || index >= selectedProviders(mode).length - 1;
-      down.addEventListener("click", async () => {
-        if (index < 0 || index >= selectedProviders(mode).length - 1) return;
-        const next = [...selectedProviders(mode)];
-        [next[index + 1], next[index]] = [next[index], next[index + 1]];
-        setSelectedProviders(mode, next);
-        await saveState(state);
-        renderSequentialSettings(mode, containerId);
-      });
-      row.append(up, down);
-    }
-    container.append(row);
-  }
-}
 async function persistWerewolfSettings() {
   state.werewolfSetup.providerIds = [...state.settings.werewolfProviders];
   state.werewolfSetup.presetId = `werewolf-v1-${state.werewolfSetup.playerCount}`;
-  await saveState(state);
+  await saveState2(state);
   await runtimeMessage({ type: "UPDATE_WEREWOLF_SETUP", setup: state.werewolfSetup });
 }
+function populateSeatOptions(select, maxSeat, current, enabled) {
+  select.replaceChildren();
+  const rnd = document.createElement("option");
+  rnd.value = "0";
+  rnd.textContent = "\u968F\u673A";
+  select.append(rnd);
+  for (let s = 1; s <= maxSeat; s += 1) {
+    const opt = document.createElement("option");
+    opt.value = String(s);
+    opt.textContent = `${s}\u53F7`;
+    select.append(opt);
+  }
+  select.value = String(current <= maxSeat ? current : 0);
+  select.disabled = !enabled;
+}
 function renderWerewolfSettings() {
-  const container = el("werewolfProviderSettings");
   const countSelect = el("werewolfPlayerCount");
   const humanToggle = el("werewolfIncludeHuman");
   const humanSeat = el("werewolfHumanSeat");
   countSelect.value = String(state.werewolfSetup.playerCount);
   humanToggle.checked = state.werewolfSetup.includeHuman;
-  humanSeat.replaceChildren();
-  const randomOption = document.createElement("option");
-  randomOption.value = "0";
-  randomOption.textContent = "\u968F\u673A";
-  humanSeat.append(randomOption);
-  for (let seat = 1; seat <= state.werewolfSetup.playerCount; seat += 1) {
-    const option = document.createElement("option");
-    option.value = String(seat);
-    option.textContent = `${seat}\u53F7`;
-    humanSeat.append(option);
-  }
-  humanSeat.value = String(state.werewolfSetup.humanSeat <= state.werewolfSetup.playerCount ? state.werewolfSetup.humanSeat : 0);
-  humanSeat.disabled = !state.werewolfSetup.includeHuman;
+  populateSeatOptions(humanSeat, state.werewolfSetup.playerCount, state.werewolfSetup.humanSeat, state.werewolfSetup.includeHuman);
   countSelect.onchange = async () => {
     const value = Number(countSelect.value);
     state.werewolfSetup.playerCount = value;
@@ -6250,65 +7460,22 @@ function renderWerewolfSettings() {
     state.werewolfSetup.humanSeat = Number(humanSeat.value);
     await persistWerewolfSettings();
   };
-  container.replaceChildren();
-  const selected = state.settings.werewolfProviders;
-  const ordered = [...selected.map((providerId) => providerById[providerId]).filter(Boolean), ...PROVIDERS.filter((provider) => !selected.includes(provider.id))];
-  for (const provider of ordered) {
-    const { row, checkbox } = providerOptionBase(provider.id, selected.includes(provider.id));
-    checkbox.addEventListener("change", async () => {
-      const next = [...state.settings.werewolfProviders];
-      if (checkbox.checked && !next.includes(provider.id)) next.push(provider.id);
-      if (!checkbox.checked) {
-        const index = next.indexOf(provider.id);
-        if (index >= 0) next.splice(index, 1);
-      }
+  renderOrderedProviderChecklist(
+    "werewolfProviderSettings",
+    () => state.settings.werewolfProviders,
+    async (next) => {
       state.settings.werewolfProviders = next;
       await persistWerewolfSettings();
-      renderWerewolfSettings();
       if (state.activeMode === "werewolf" && !activeWerewolfGame()) renderMode();
-    });
-    if (provider.enabled && checkbox.checked) {
-      const index = state.settings.werewolfProviders.indexOf(provider.id);
-      const up = document.createElement("button");
-      up.type = "button";
-      up.className = "order-button";
-      up.textContent = "\u2191";
-      up.title = "\u63D0\u524D\u5EA7\u4F4D\u987A\u5E8F";
-      up.disabled = index <= 0;
-      up.addEventListener("click", async () => {
-        if (index <= 0) return;
-        const next = [...state.settings.werewolfProviders];
-        [next[index - 1], next[index]] = [next[index], next[index - 1]];
-        state.settings.werewolfProviders = next;
-        await persistWerewolfSettings();
-        renderWerewolfSettings();
-      });
-      const down = document.createElement("button");
-      down.type = "button";
-      down.className = "order-button";
-      down.textContent = "\u2193";
-      down.title = "\u5EF6\u540E\u5EA7\u4F4D\u987A\u5E8F";
-      down.disabled = index >= state.settings.werewolfProviders.length - 1;
-      down.addEventListener("click", async () => {
-        if (index < 0 || index >= state.settings.werewolfProviders.length - 1) return;
-        const next = [...state.settings.werewolfProviders];
-        [next[index + 1], next[index]] = [next[index], next[index + 1]];
-        state.settings.werewolfProviders = next;
-        await persistWerewolfSettings();
-        renderWerewolfSettings();
-      });
-      row.append(up, down);
     }
-    container.append(row);
-  }
+  );
 }
 async function persistClocktowerSettings() {
   state.clocktowerSetup.providerIds = [...state.settings.clocktowerProviders];
-  await saveState(state);
+  await saveState2(state);
   await runtimeMessage({ type: "UPDATE_CLOCKTOWER_SETUP", setup: state.clocktowerSetup });
 }
 function renderClocktowerSettings() {
-  const container = el("clocktowerProviderSettings");
   const countSelect = el("clocktowerPlayerCount");
   const scriptSelect = el("clocktowerScript");
   const setupMode = el("clocktowerSetupMode");
@@ -6318,19 +7485,7 @@ function renderClocktowerSettings() {
   scriptSelect.value = state.clocktowerSetup.scriptId;
   setupMode.value = state.clocktowerSetup.setupMode;
   humanToggle.checked = state.clocktowerSetup.includeHuman;
-  humanSeat.replaceChildren();
-  const randomOption = document.createElement("option");
-  randomOption.value = "0";
-  randomOption.textContent = "\u968F\u673A";
-  humanSeat.append(randomOption);
-  for (let seat = 1; seat <= state.clocktowerSetup.playerCount; seat += 1) {
-    const option = document.createElement("option");
-    option.value = String(seat);
-    option.textContent = String(seat) + "\u53F7";
-    humanSeat.append(option);
-  }
-  humanSeat.value = String(state.clocktowerSetup.humanSeat <= state.clocktowerSetup.playerCount ? state.clocktowerSetup.humanSeat : 0);
-  humanSeat.disabled = !state.clocktowerSetup.includeHuman;
+  populateSeatOptions(humanSeat, state.clocktowerSetup.playerCount, state.clocktowerSetup.humanSeat, state.clocktowerSetup.includeHuman);
   countSelect.onchange = async () => {
     const value = Number(countSelect.value);
     state.clocktowerSetup.playerCount = value;
@@ -6338,10 +7493,6 @@ function renderClocktowerSettings() {
     await persistClocktowerSettings();
     renderClocktowerSettings();
     if (state.activeMode === "clocktower" && !activeClocktowerGame()) renderMode();
-  };
-  scriptSelect.onchange = async () => {
-    state.clocktowerSetup.scriptId = "trouble-brewing";
-    await persistClocktowerSettings();
   };
   setupMode.onchange = async () => {
     state.clocktowerSetup.setupMode = setupMode.value;
@@ -6359,69 +7510,207 @@ function renderClocktowerSettings() {
     state.clocktowerSetup.humanSeat = Number(humanSeat.value);
     await persistClocktowerSettings();
   };
-  container.replaceChildren();
-  const selected = state.settings.clocktowerProviders;
-  const ordered = [...selected.map((providerId) => providerById[providerId]).filter(Boolean), ...PROVIDERS.filter((provider) => !selected.includes(provider.id))];
-  for (const provider of ordered) {
-    const { row, checkbox } = providerOptionBase(provider.id, selected.includes(provider.id));
-    checkbox.addEventListener("change", async () => {
-      const next = [...state.settings.clocktowerProviders];
-      if (checkbox.checked && !next.includes(provider.id)) next.push(provider.id);
-      if (!checkbox.checked) {
-        const index = next.indexOf(provider.id);
-        if (index >= 0) next.splice(index, 1);
-      }
+  renderOrderedProviderChecklist(
+    "clocktowerProviderSettings",
+    () => state.settings.clocktowerProviders,
+    async (next) => {
       state.settings.clocktowerProviders = next;
       await persistClocktowerSettings();
-      renderClocktowerSettings();
       if (state.activeMode === "clocktower" && !activeClocktowerGame()) renderMode();
-    });
-    if (provider.enabled && checkbox.checked) {
-      const index = state.settings.clocktowerProviders.indexOf(provider.id);
-      const up = document.createElement("button");
-      up.type = "button";
-      up.className = "order-button";
-      up.textContent = "\u2191";
-      up.title = "\u63D0\u524D\u5EA7\u4F4D\u987A\u5E8F";
-      up.disabled = index <= 0;
-      up.addEventListener("click", async () => {
-        if (index <= 0) return;
-        const next = [...state.settings.clocktowerProviders];
-        [next[index - 1], next[index]] = [next[index], next[index - 1]];
-        state.settings.clocktowerProviders = next;
-        await persistClocktowerSettings();
-        renderClocktowerSettings();
-      });
-      const down = document.createElement("button");
-      down.type = "button";
-      down.className = "order-button";
-      down.textContent = "\u2193";
-      down.title = "\u5EF6\u540E\u5EA7\u4F4D\u987A\u5E8F";
-      down.disabled = index >= state.settings.clocktowerProviders.length - 1;
-      down.addEventListener("click", async () => {
-        if (index < 0 || index >= state.settings.clocktowerProviders.length - 1) return;
-        const next = [...state.settings.clocktowerProviders];
-        [next[index + 1], next[index]] = [next[index], next[index + 1]];
-        state.settings.clocktowerProviders = next;
-        await persistClocktowerSettings();
-        renderClocktowerSettings();
-      });
-      row.append(up, down);
     }
-    container.append(row);
+  );
+}
+async function persistUndercoverSettings() {
+  state.undercoverSetup.providerIds = [...state.settings.undercoverProviders];
+  await saveState2(state);
+  await runtimeMessage({ type: "UPDATE_UNDERCOVER_SETUP", setup: state.undercoverSetup });
+}
+function renderUndercoverSettings() {
+  const countSelect = el("undercoverPlayerCount");
+  const ucCountSelect = el("undercoverCountSelect");
+  const humanToggle = el("undercoverIncludeHuman");
+  const humanSeat = el("undercoverHumanSeat");
+  const customCiv = el("undercoverCustomCivilian");
+  const customSpy = el("undercoverCustomSpy");
+  countSelect.value = String(state.undercoverSetup.playerCount);
+  ucCountSelect.value = String(state.undercoverSetup.playerCount <= 5 ? 1 : state.undercoverSetup.undercoverCount);
+  ucCountSelect.disabled = state.undercoverSetup.playerCount <= 5;
+  humanToggle.checked = state.undercoverSetup.includeHuman;
+  customCiv.value = state.undercoverSetup.customCivilianWord ?? "";
+  customSpy.value = state.undercoverSetup.customUndercoverWord ?? "";
+  populateSeatOptions(humanSeat, state.undercoverSetup.playerCount, state.undercoverSetup.humanSeat, state.undercoverSetup.includeHuman);
+  countSelect.onchange = async () => {
+    const val = Number(countSelect.value);
+    state.undercoverSetup.playerCount = val;
+    if (val <= 5) state.undercoverSetup.undercoverCount = 1;
+    if (state.undercoverSetup.humanSeat > val) state.undercoverSetup.humanSeat = 0;
+    await persistUndercoverSettings();
+    renderUndercoverSettings();
+    if (state.activeMode === "undercover" && !activeUndercoverGame()) renderMode();
+  };
+  ucCountSelect.onchange = async () => {
+    state.undercoverSetup.undercoverCount = Number(ucCountSelect.value) === 2 ? 2 : 1;
+    await persistUndercoverSettings();
+    if (state.activeMode === "undercover" && !activeUndercoverGame()) renderMode();
+  };
+  humanToggle.onchange = async () => {
+    state.undercoverSetup.includeHuman = humanToggle.checked;
+    if (!humanToggle.checked) state.undercoverSetup.humanSeat = 0;
+    await persistUndercoverSettings();
+    renderUndercoverSettings();
+    if (state.activeMode === "undercover" && !activeUndercoverGame()) renderMode();
+  };
+  humanSeat.onchange = async () => {
+    state.undercoverSetup.humanSeat = Number(humanSeat.value);
+    await persistUndercoverSettings();
+  };
+  const saveWords = async () => {
+    state.undercoverSetup.customCivilianWord = customCiv.value.trim() || void 0;
+    state.undercoverSetup.customUndercoverWord = customSpy.value.trim() || void 0;
+    await persistUndercoverSettings();
+  };
+  customCiv.onchange = saveWords;
+  customSpy.onchange = saveWords;
+  renderOrderedProviderChecklist(
+    "undercoverProviderSettings",
+    () => state.settings.undercoverProviders,
+    async (next) => {
+      state.settings.undercoverProviders = next;
+      await persistUndercoverSettings();
+      if (state.activeMode === "undercover" && !activeUndercoverGame()) renderMode();
+    }
+  );
+}
+async function persistSoupSettings() {
+  state.soupSetup.hostProviderId = state.settings.soupHostProvider;
+  state.soupSetup.detectiveProviderIds = [...state.settings.soupProviders];
+  await saveState2(state);
+  await runtimeMessage({ type: "UPDATE_SOUP_SETUP", setup: state.soupSetup });
+}
+function renderSoupSettings() {
+  const hostSelect = el("soupHostProviderSelect");
+  const detCount = el("soupDetectiveCount");
+  const puzzleSelect = el("soupPuzzleSelect");
+  const maxQ = el("soupMaxQuestions");
+  const humanToggle = el("soupIncludeHuman");
+  const humanSeat = el("soupHumanSeat");
+  const customWrap = el("soupCustomFields");
+  const customSurface = el("soupCustomSurface");
+  const customTruth = el("soupCustomTruth");
+  hostSelect.replaceChildren();
+  for (const p of PROVIDERS.filter((item) => item.enabled)) {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = p.label;
+    hostSelect.append(opt);
   }
+  hostSelect.value = state.settings.soupHostProvider;
+  puzzleSelect.replaceChildren();
+  for (const [val, label] of [
+    ["random", "\u968F\u673A\u62BD\u53D6\u9898\u5E93"],
+    ...BUILTIN_SOUP_PUZZLES.map((p) => [p.id, `\u300A${p.title}\u300B(${p.difficulty === "easy" ? "\u7B80\u5355" : p.difficulty === "medium" ? "\u4E2D\u7B49" : "\u70E7\u8111"})`]),
+    ["custom", "\u81EA\u5B9A\u4E49\u6C64\u9762\u4E0E\u6C64\u5E95"]
+  ]) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = label;
+    puzzleSelect.append(opt);
+  }
+  puzzleSelect.value = state.soupSetup.puzzleId || "random";
+  customWrap.classList.toggle("hidden", puzzleSelect.value !== "custom");
+  customSurface.value = state.soupSetup.customSurface ?? "";
+  customTruth.value = state.soupSetup.customTruth ?? "";
+  detCount.value = String(state.soupSetup.detectiveCount);
+  maxQ.value = String(state.soupSetup.maxQuestions || 8);
+  humanToggle.checked = state.soupSetup.includeHuman;
+  populateSeatOptions(humanSeat, state.soupSetup.detectiveCount, state.soupSetup.humanSeat, state.soupSetup.includeHuman);
+  hostSelect.onchange = async () => {
+    state.settings.soupHostProvider = hostSelect.value;
+    await persistSoupSettings();
+    if (state.activeMode === "soup" && !activeSoupGame()) renderMode();
+  };
+  detCount.onchange = async () => {
+    const val = Number(detCount.value);
+    state.soupSetup.detectiveCount = val;
+    if (state.soupSetup.humanSeat > val) state.soupSetup.humanSeat = 0;
+    await persistSoupSettings();
+    renderSoupSettings();
+    if (state.activeMode === "soup" && !activeSoupGame()) renderMode();
+  };
+  puzzleSelect.onchange = async () => {
+    state.soupSetup.puzzleId = puzzleSelect.value;
+    customWrap.classList.toggle("hidden", puzzleSelect.value !== "custom");
+    await persistSoupSettings();
+  };
+  maxQ.onchange = async () => {
+    state.soupSetup.maxQuestions = Math.max(4, Math.min(24, Number(maxQ.value) || 8));
+    maxQ.value = String(state.soupSetup.maxQuestions);
+    await persistSoupSettings();
+    if (state.activeMode === "soup" && !activeSoupGame()) renderMode();
+  };
+  humanToggle.onchange = async () => {
+    state.soupSetup.includeHuman = humanToggle.checked;
+    if (!humanToggle.checked) state.soupSetup.humanSeat = 0;
+    await persistSoupSettings();
+    renderSoupSettings();
+    if (state.activeMode === "soup" && !activeSoupGame()) renderMode();
+  };
+  humanSeat.onchange = async () => {
+    state.soupSetup.humanSeat = Number(humanSeat.value);
+    await persistSoupSettings();
+  };
+  const saveCustomSoup = async () => {
+    state.soupSetup.customSurface = customSurface.value.trim() || void 0;
+    state.soupSetup.customTruth = customTruth.value.trim() || void 0;
+    await persistSoupSettings();
+  };
+  customSurface.onchange = saveCustomSoup;
+  customTruth.onchange = saveCustomSoup;
+  renderOrderedProviderChecklist(
+    "soupProviderSettings",
+    () => state.settings.soupProviders,
+    async (next) => {
+      state.settings.soupProviders = next;
+      await persistSoupSettings();
+      if (state.activeMode === "soup" && !activeSoupGame()) renderMode();
+    }
+  );
 }
 function renderSettings() {
   const acceleration = el("replyAccelerationMode");
   acceleration.value = state.settings.replyAccelerationMode ?? "background_pump";
   acceleration.onchange = () => {
     state.settings.replyAccelerationMode = acceleration.value;
-    void saveState(state).catch((error) => showComposerError(error instanceof Error ? error.message : String(error)));
+    void saveState2(state).catch((error) => showComposerError(error instanceof Error ? error.message : String(error)));
+  };
+  const godViewToggle = el("spectatorGodViewToggle");
+  godViewToggle.checked = Boolean(state.settings.spectatorGodView);
+  godViewToggle.onchange = () => {
+    state.settings.spectatorGodView = godViewToggle.checked;
+    renderMode();
+    void saveState2(state).catch((error) => showComposerError(error instanceof Error ? error.message : String(error)));
   };
   renderQaSettings();
-  renderSequentialSettings("roundtable", "roundtableProviderSettings");
+  renderOrderedProviderChecklist(
+    "roundtableProviderSettings",
+    () => state.settings.roundtableProviders,
+    async (next) => {
+      state.settings.roundtableProviders = next;
+      syncBlankExpertSessionAssignments();
+      await saveState2(state);
+      if (state.activeMode === "roundtable" || state.activeMode === "expert") renderMessages();
+    },
+    (pid) => providerById[pid].enabled ? createPresetSelect(state.settings.expertPresetByProvider[pid], `${providerById[pid].label} \u4E13\u5BB6\u9884\u8BBE`, async (presetId) => {
+      if (presetId) state.settings.expertPresetByProvider[pid] = presetId;
+      else delete state.settings.expertPresetByProvider[pid];
+      syncBlankExpertSessionAssignments();
+      await saveState2(state);
+    }) : null
+  );
   renderWerewolfSettings();
   renderClocktowerSettings();
+  renderUndercoverSettings();
+  renderSoupSettings();
 }
 function actionIconButton(icon, title) {
   const button = document.createElement("button");
@@ -6473,7 +7762,7 @@ function renderExpertPresets() {
         if (state.settings.qaPresetByProvider[provider.id] === preset.id) delete state.settings.qaPresetByProvider[provider.id];
       }
       syncBlankExpertSessionAssignments();
-      await saveState(state);
+      await saveState2(state);
       renderExpertPresets();
       renderSettings();
       if (editingExpertId === preset.id) closeExpertEditor();
@@ -6498,7 +7787,7 @@ async function saveExpertPreset() {
     state.expertPresets.push({ id: id("expert"), name, prompt, createdAt: now, updatedAt: now });
   }
   syncBlankExpertSessionAssignments();
-  await saveState(state);
+  await saveState2(state);
   closeExpertEditor();
   renderExpertPresets();
   renderSettings();
@@ -6527,7 +7816,7 @@ async function importExpertPresets(file) {
     const merged = mergeExpertPresets(state.expertPresets, incoming, Date.now(), () => id("expert"));
     state.expertPresets = merged.presets;
     syncBlankExpertSessionAssignments();
-    await saveState(state);
+    await saveState2(state);
     closeExpertEditor();
     renderExpertPresets();
     renderSettings();
@@ -6639,7 +7928,7 @@ async function runQiniuPresetAction(action) {
       }
     }
     syncBlankExpertSessionAssignments();
-    await saveState(state);
+    await saveState2(state);
     closeExpertEditor();
     renderExpertPresets();
     renderSettings();
@@ -6650,8 +7939,25 @@ async function runQiniuPresetAction(action) {
     setQiniuPresetBusy(false);
   }
 }
+function downloadMarkdown(filenameBase, markdown) {
+  const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${filenameBase.replace(/[\\/:*?"<>|]/g, "_").slice(0, 48) || "export"}.md`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1e3);
+}
 function sessionMarkdown(session) {
-  const lines = [`# ${session.title}`, "", `- \u7C7B\u578B\uFF1A${modeLabel(session.mode)}`, `- \u521B\u5EFA\u65F6\u95F4\uFF1A${new Date(session.createdAt).toLocaleString()}`, `- \u66F4\u65B0\u65F6\u95F4\uFF1A${new Date(session.updatedAt).toLocaleString()}`];
+  const lines = [
+    `# ${session.title}`,
+    "",
+    `- \u7C7B\u578B\uFF1A${modeLabel(session.mode)}${session.mode === "roundtable" && session.roundtableStyle === "debate" ? "\uFF08\u6B63\u53CD\u8FA9\u8BBA\u8D5B\uFF09" : ""}`,
+    `- \u521B\u5EFA\u65F6\u95F4\uFF1A${new Date(session.createdAt).toLocaleString()}`,
+    `- \u66F4\u65B0\u65F6\u95F4\uFF1A${new Date(session.updatedAt).toLocaleString()}`
+  ];
   if (session.mode === "expert") {
     const assignments = Object.entries(session.expertAssignments ?? {});
     const labels = assignments.filter(([, expert]) => expert?.name).map(([provider, expert]) => `${providerLabel(provider)}\uFF1A${expert.name}`);
@@ -6660,25 +7966,20 @@ function sessionMarkdown(session) {
   lines.push("", "## \u5BF9\u8BDD", "");
   for (const message of session.messages) {
     if (message.role === "system") continue;
-    const author = message.role === "user" ? "\u7528\u6237" : providerDisplayLabel(session, message.provider);
-    lines.push(`### ${author}`, "", message.text || (message.status === "interrupted" ? "*\u5DF2\u4E2D\u65AD*" : ""), "");
+    const tag2 = message.kind === "summary" ? "\uFF08\u6C47\u603B\u7ED3\u8BBA\uFF09" : message.kind === "blind_review" ? "\uFF08\u533F\u540D\u76F2\u8BC4\uFF09" : "";
+    const author = message.role === "user" ? "\u7528\u6237" : `${providerDisplayLabel(session, message.provider)}${tag2}`;
+    lines.push(`### ${author}`, "");
+    if (message.kind === "blind_review" && message.blindMapping) {
+      const mappingStr = Object.entries(message.blindMapping).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `\u5019\u9009 ${k} = ${providerLabel(v)}`).join(" \xB7 ");
+      lines.push(`> \u76F2\u8BC4\u6620\u5C04\uFF1A${mappingStr}`, "");
+    }
+    lines.push(message.text || (message.status === "interrupted" ? "*\u5DF2\u4E2D\u65AD*" : ""), "");
     if (message.attachments?.length) {
       lines.push(message.attachments.map((item) => `- ${item.kind === "image" ? "\u56FE\u7247" : "\u9644\u4EF6"}\uFF1A${item.name}`).join("\n"), "");
     }
     if (message.error) lines.push(`> \u9519\u8BEF\uFF1A${message.error}`, "");
   }
   return lines.join("\n").trimEnd() + "\n";
-}
-function exportSession(session) {
-  const blob = new Blob([sessionMarkdown(session)], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `${session.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 48) || "conversation"}.md`;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1e3);
 }
 function werewolfGameMarkdown(game) {
   const human = werewolfHumanPlayer(game);
@@ -6688,8 +7989,7 @@ function werewolfGameMarkdown(game) {
     "- \u7C7B\u578B\uFF1A\u72FC\u4EBA\u6740",
     `- \u89C4\u5219\uFF1A${game.rulesetSnapshot.name}`,
     `- \u72B6\u6001\uFF1A${werewolfStatusLabel(game)}`,
-    `- \u521B\u5EFA\u65F6\u95F4\uFF1A${new Date(game.createdAt).toLocaleString()}`,
-    `- \u66F4\u65B0\u65F6\u95F4\uFF1A${new Date(game.updatedAt).toLocaleString()}`
+    `- \u521B\u5EFA\u65F6\u95F4\uFF1A${new Date(game.createdAt).toLocaleString()}`
   ];
   if (human) lines.push(`- \u4F60\u7684\u5EA7\u4F4D\uFF1A${human.seat}\u53F7`, `- \u4F60\u7684\u8EAB\u4EFD\uFF1A${ROLE_LABELS[human.role]}`);
   if (game.status === "ended") {
@@ -6697,23 +7997,12 @@ function werewolfGameMarkdown(game) {
     lines.push(`- \u6700\u7EC8\u8EAB\u4EFD\uFF1A${[...game.players].sort((a, b) => a.seat - b.seat).map((player) => `${player.seat}\u53F7 ${ROLE_LABELS[player.role]}`).join("\uFF1B")}`);
   }
   lines.push("", "## \u6E38\u620F\u8BB0\u5F55", "");
-  for (const event of humanVisibleEvents(game)) {
+  for (const event of humanVisibleEvents(game, false)) {
     if (!event.content || event.visibility.type === "system") continue;
     const author = event.authorSeat ? `${event.authorSeat}\u53F7${playerBySeatUi(game, event.authorSeat)?.controller === "human" ? " \xB7 \u4F60" : ""}` : event.visibility.type === "wolf" ? "\u72FC\u4EBA\u9891\u9053" : event.visibility.type === "private" ? "\u79C1\u5BC6\u4FE1\u606F" : "\u4E3B\u6301\u4EBA";
     lines.push(`### ${author}`, "", event.content, "");
   }
   return lines.join("\n").trimEnd() + "\n";
-}
-function exportWerewolfGame(game) {
-  const blob = new Blob([werewolfGameMarkdown(game)], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `${game.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 48) || "werewolf"}.md`;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1e3);
 }
 function clocktowerGameMarkdown(game) {
   const human = clocktowerHumanPlayer(game);
@@ -6721,55 +8010,31 @@ function clocktowerGameMarkdown(game) {
     `# ${game.title}`,
     "",
     "- \u7C7B\u578B\uFF1A\u8FF7\u96FE\u8BAE\u4F1A",
-    "- \u5267\u672C\uFF1A\u7ECF\u5178\u8EAB\u4EFD\u5267\u672C",
     `- \u4EBA\u6570\uFF1A${game.rulesetSnapshot.playerCount}`,
-    `- \u72B6\u6001\uFF1A${clocktowerStatusLabel(game)}`,
-    `- \u521B\u5EFA\u65F6\u95F4\uFF1A${new Date(game.createdAt).toLocaleString()}`,
-    `- \u66F4\u65B0\u65F6\u95F4\uFF1A${new Date(game.updatedAt).toLocaleString()}`
+    `- \u72B6\u6001\uFF1A${clocktowerStatusLabel(game)}`
   ];
   if (human) {
-    lines.push(`- \u4F60\u7684\u5EA7\u4F4D\uFF1A${human.seat}\u53F7`);
-    lines.push(`- \u4F60\u8BA4\u77E5\u7684\u89D2\u8272\uFF1A${clocktowerRoleById[human.perceivedCharacter].name}`);
+    lines.push(`- \u4F60\u7684\u5EA7\u4F4D\uFF1A${human.seat}\u53F7`, `- \u4F60\u8BA4\u77E5\u7684\u89D2\u8272\uFF1A${clocktowerRoleById[human.perceivedCharacter].name}`);
   }
   if (game.status === "ended") {
-    lines.push(`- \u83B7\u80DC\u9635\u8425\uFF1A${game.winner === "good" ? "\u5584\u826F" : "\u90AA\u6076"}`);
-    lines.push(`- \u80DC\u8D1F\u539F\u56E0\uFF1A${game.winnerReason ?? "\u672A\u8BB0\u5F55"}`);
+    lines.push(`- \u83B7\u80DC\u9635\u8425\uFF1A${game.winner === "good" ? "\u5584\u826F" : "\u90AA\u6076"}\uFF08${game.winnerReason ?? ""}\uFF09`);
     lines.push(`- \u6700\u7EC8\u89D2\u8272\uFF1A${[...game.players].sort((a, b) => a.seat - b.seat).map((player) => `${player.seat}\u53F7 ${clocktowerRoleById[player.trueCharacter].name}`).join("\uFF1B")}`);
   }
   lines.push("", "## \u6E38\u620F\u8BB0\u5F55", "");
-  const events = game.status === "ended" ? game.events : clocktowerVisibleEvents(game);
-  for (const event of events) {
+  for (const event of clocktowerViewerEvents(game, false)) {
     if (!event.content || event.type === "phase") continue;
     if (game.status !== "ended" && event.visibility.type === "storyteller") continue;
-    const author = event.authorSeat ? `${event.authorSeat}\u53F7` : event.visibility.type === "private" ? "\u79C1\u5BC6\u4FE1\u606F" : event.visibility.type === "storyteller" ? "\u8BF4\u4E66\u4EBA\uFF08\u9690\u85CF\u8BB0\u5F55\uFF09" : "\u8BF4\u4E66\u4EBA";
+    const author = event.authorSeat ? `${event.authorSeat}\u53F7` : event.visibility.type === "private" ? "\u79C1\u5BC6\u4FE1\u606F" : "\u8BF4\u4E66\u4EBA";
     lines.push(`### ${author}`, "", event.content, "");
-  }
-  if (game.status === "ended" && game.storytellerDecisions.length) {
-    lines.push("## Storyteller \u88C1\u91CF\u8BB0\u5F55", "");
-    for (const decision of game.storytellerDecisions) {
-      lines.push(`- ${decision.kind}\uFF1A${decision.selected}\uFF08${decision.reason}\uFF09`);
-    }
-    lines.push("");
   }
   return lines.join("\n").trimEnd() + "\n";
 }
-function exportClocktowerGame(game) {
-  const blob = new Blob([clocktowerGameMarkdown(game)], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `${game.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 48) || "clocktower"}.md`;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1e3);
-}
 async function deleteWerewolfGame(game) {
-  if (game.status === "running" || game.status === "waiting_human" || game.pendingTurn) {
+  if (game.status === "running" || game.status === "waiting_human" || game.pendingTurn || game.pendingParallelTurns?.length) {
     showComposerError("\u8BF7\u5148\u4E2D\u65AD\u6B63\u5728\u8FD0\u884C\u7684\u72FC\u4EBA\u6740\u5BF9\u5C40");
     return;
   }
-  if (!window.confirm(`\u5220\u9664\u72FC\u4EBA\u6740\u5BF9\u5C40\u201C${game.title}\u201D\uFF1F\u6B64\u64CD\u4F5C\u53EA\u5220\u9664\u6269\u5C55\u672C\u5730\u8BB0\u5F55\u3002`)) return;
+  if (!window.confirm(`\u5220\u9664\u72FC\u4EBA\u6740\u5BF9\u5C40\u201C${game.title}\u201D\uFF1F`)) return;
   try {
     await runtimeMessage({ type: "DELETE_WEREWOLF_GAME", gameId: game.id });
     await refreshStateFromStorage();
@@ -6783,7 +8048,7 @@ async function deleteClocktowerGame(game) {
     showComposerError("\u8BF7\u5148\u4E2D\u65AD\u6B63\u5728\u8FD0\u884C\u7684\u8FF7\u96FE\u8BAE\u4F1A\u5BF9\u5C40");
     return;
   }
-  if (!window.confirm(`\u5220\u9664\u8FF7\u96FE\u8BAE\u4F1A\u5BF9\u5C40\u201C${game.title}\u201D\uFF1F\u6B64\u64CD\u4F5C\u53EA\u5220\u9664\u6269\u5C55\u672C\u5730\u8BB0\u5F55\u3002`)) return;
+  if (!window.confirm(`\u5220\u9664\u8FF7\u96FE\u8BAE\u4F1A\u5BF9\u5C40\u201C${game.title}\u201D\uFF1F`)) return;
   try {
     await runtimeMessage({ type: "DELETE_CLOCKTOWER_GAME", gameId: game.id });
     await refreshStateFromStorage();
@@ -6792,17 +8057,82 @@ async function deleteClocktowerGame(game) {
     showComposerError(error instanceof Error ? error.message : String(error));
   }
 }
+async function deleteUndercoverGame(game) {
+  if (game.status === "running" || game.status === "waiting_human" || game.pendingTurn) {
+    showComposerError("\u8BF7\u5148\u4E2D\u65AD\u6B63\u5728\u8FD0\u884C\u7684\u8C01\u662F\u5367\u5E95\u5BF9\u5C40");
+    return;
+  }
+  if (!window.confirm(`\u5220\u9664\u8C01\u662F\u5367\u5E95\u5BF9\u5C40\u201C${game.title}\u201D\uFF1F`)) return;
+  try {
+    await runtimeMessage({ type: "DELETE_UNDERCOVER_GAME", gameId: game.id });
+    await refreshStateFromStorage();
+    renderHistory();
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  }
+}
+async function deleteSoupGame(game) {
+  if (game.status === "running" || game.status === "waiting_human" || game.pendingTurn) {
+    showComposerError("\u8BF7\u5148\u4E2D\u65AD\u6B63\u5728\u8FD0\u884C\u7684\u6D77\u9F9F\u6C64\u5BF9\u5C40");
+    return;
+  }
+  if (!window.confirm(`\u5220\u9664\u6D77\u9F9F\u6C64\u5BF9\u5C40\u201C${game.title}\u201D\uFF1F`)) return;
+  try {
+    await runtimeMessage({ type: "DELETE_SOUP_GAME", gameId: game.id });
+    await refreshStateFromStorage();
+    renderHistory();
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  }
+}
 async function deleteSession(session) {
-  if (session.execution?.status === "running") {
-    showComposerError("\u8BF7\u5148\u4E2D\u65AD\u6B63\u5728\u8FD0\u884C\u7684\u4F1A\u8BDD");
+  if (session.execution?.status === "running" || Object.keys(session.pendingOperations ?? {}).length > 0) {
+    showComposerError("\u8BF7\u5148\u4E2D\u65AD\u6B63\u5728\u8FD0\u884C\u7684\u4F1A\u8BDD\u518D\u5220\u9664");
     return;
   }
   if (!window.confirm(`\u5220\u9664\u4F1A\u8BDD\u201C${session.title}\u201D\uFF1F\u6B64\u64CD\u4F5C\u53EA\u5220\u9664\u6269\u5C55\u672C\u5730\u8BB0\u5F55\u3002`)) return;
-  state.conversations = state.conversations.filter((item) => item.id !== session.id);
-  if (state.activeConversationIds[session.mode] === session.id) createSession(session.mode);
-  await saveState(state);
-  renderHistory();
-  renderMode();
+  try {
+    state.conversations = state.conversations.filter((item) => item.id !== session.id);
+    if (state.activeConversationIds[session.mode] === session.id) createSession(session.mode);
+    await saveState2(state);
+    renderHistory();
+    renderMode();
+  } catch (error) {
+    showComposerError(error instanceof Error ? error.message : String(error));
+  }
+}
+function appendHistoryGameSection(body, headingText, items, activeId, statusText, onSelect, onExport, onDelete) {
+  const section = document.createElement("section");
+  section.className = "history-section";
+  const heading2 = document.createElement("h3");
+  heading2.textContent = headingText;
+  section.append(heading2);
+  const sorted = [...items].sort((a, b) => b.updatedAt - a.updatedAt);
+  if (!sorted.length) {
+    const empty = document.createElement("p");
+    empty.className = "history-empty";
+    empty.textContent = "\u6682\u65E0\u5BF9\u5C40";
+    section.append(empty);
+  }
+  for (const item of sorted) {
+    const card = document.createElement("div");
+    card.className = `history-card ${activeId === item.id ? "active" : ""}`;
+    const title = document.createElement("button");
+    title.type = "button";
+    title.className = "history-title";
+    title.textContent = `${item.title} \xB7 ${statusText(item)}`;
+    title.addEventListener("click", () => {
+      forceNextScrollBottom = true;
+      void onSelect(item).catch((err) => showComposerError(err.message));
+    });
+    const expBtn = actionIconButton(ICON_EXPORT, "\u5BFC\u51FA\u4E3A Markdown");
+    expBtn.addEventListener("click", () => onExport(item));
+    const delBtn = actionIconButton(ICON_DELETE, "\u5220\u9664\u5BF9\u5C40");
+    delBtn.addEventListener("click", () => void onDelete(item));
+    card.append(title, expBtn, delBtn);
+    section.append(card);
+  }
+  body.append(section);
 }
 function renderHistory() {
   const body = el("historyBody");
@@ -6831,13 +8161,14 @@ function renderHistory() {
       title.addEventListener("click", async () => {
         state.activeMode = mode;
         state.activeConversationIds[mode] = session.id;
+        forceNextScrollBottom = true;
         el("historyOverlay").classList.add("hidden");
         clearComposer();
         renderMode();
-        await saveState(state);
+        await saveState2(state);
       });
       const exportButton = actionIconButton(ICON_EXPORT, "\u5BFC\u51FA\u4E3A Markdown");
-      exportButton.addEventListener("click", () => exportSession(session));
+      exportButton.addEventListener("click", () => downloadMarkdown(session.title, sessionMarkdown(session)));
       const deleteButton = actionIconButton(ICON_DELETE, "\u5220\u9664\u4F1A\u8BDD");
       deleteButton.addEventListener("click", () => void deleteSession(session));
       card.append(title, exportButton, deleteButton);
@@ -6845,123 +8176,139 @@ function renderHistory() {
     }
     body.append(section);
   }
-  const gameSection = document.createElement("section");
-  gameSection.className = "history-section";
-  const gameHeading = document.createElement("h3");
-  gameHeading.textContent = "\u72FC\u4EBA\u6740";
-  gameSection.append(gameHeading);
-  const games = [...state.werewolfGames].sort((a, b) => b.updatedAt - a.updatedAt);
-  if (!games.length) {
-    const empty = document.createElement("p");
-    empty.className = "history-empty";
-    empty.textContent = "\u6682\u65E0\u5BF9\u5C40";
-    gameSection.append(empty);
-  }
-  for (const game of games) {
-    const card = document.createElement("div");
-    card.className = `history-card ${state.activeWerewolfGameId === game.id ? "active" : ""}`;
-    const title = document.createElement("button");
-    title.type = "button";
-    title.className = "history-title";
-    title.textContent = `${game.title} \xB7 ${werewolfStatusLabel(game)}`;
-    title.addEventListener("click", async () => {
-      try {
-        await runtimeMessage({ type: "SET_ACTIVE_WEREWOLF_GAME", gameId: game.id });
-        state.activeMode = "werewolf";
-        state.activeWerewolfGameId = game.id;
-        el("historyOverlay").classList.add("hidden");
-        clearComposer();
-        renderMode();
-        await saveState(state);
-      } catch (error) {
-        showComposerError(error instanceof Error ? error.message : String(error));
-      }
-    });
-    const exportButton = actionIconButton(ICON_EXPORT, "\u5BFC\u51FA\u4E3A Markdown");
-    exportButton.addEventListener("click", () => exportWerewolfGame(game));
-    const deleteButton = actionIconButton(ICON_DELETE, "\u5220\u9664\u5BF9\u5C40");
-    deleteButton.addEventListener("click", () => void deleteWerewolfGame(game));
-    card.append(title, exportButton, deleteButton);
-    gameSection.append(card);
-  }
-  body.append(gameSection);
-  const clockSection = document.createElement("section");
-  clockSection.className = "history-section";
-  const clockHeading = document.createElement("h3");
-  clockHeading.textContent = "\u8FF7\u96FE\u8BAE\u4F1A";
-  clockSection.append(clockHeading);
-  const clockGames = [...state.clocktowerGames].sort((a, b) => b.updatedAt - a.updatedAt);
-  if (!clockGames.length) {
-    const empty = document.createElement("p");
-    empty.className = "history-empty";
-    empty.textContent = "\u6682\u65E0\u5BF9\u5C40";
-    clockSection.append(empty);
-  }
-  for (const game of clockGames) {
-    const card = document.createElement("div");
-    card.className = `history-card ${state.activeClocktowerGameId === game.id ? "active" : ""}`;
-    const title = document.createElement("button");
-    title.type = "button";
-    title.className = "history-title";
-    title.textContent = `${game.title} \xB7 ${clocktowerStatusLabel(game)}`;
-    title.addEventListener("click", async () => {
-      try {
-        await runtimeMessage({ type: "SET_ACTIVE_CLOCKTOWER_GAME", gameId: game.id });
-        state.activeMode = "clocktower";
-        state.activeClocktowerGameId = game.id;
-        el("historyOverlay").classList.add("hidden");
-        clocktowerSelectedTargets = [];
-        clearComposer();
-        renderMode();
-        await saveState(state);
-      } catch (error) {
-        showComposerError(error instanceof Error ? error.message : String(error));
-      }
-    });
-    const exportButton = actionIconButton(ICON_EXPORT, "\u5BFC\u51FA\u4E3A Markdown");
-    exportButton.addEventListener("click", () => exportClocktowerGame(game));
-    const deleteButton = actionIconButton(ICON_DELETE, "\u5220\u9664\u5BF9\u5C40");
-    deleteButton.addEventListener("click", () => void deleteClocktowerGame(game));
-    card.append(title, exportButton, deleteButton);
-    clockSection.append(card);
-  }
-  body.append(clockSection);
+  appendHistoryGameSection(
+    body,
+    "\u72FC\u4EBA\u6740",
+    state.werewolfGames,
+    state.activeWerewolfGameId,
+    werewolfStatusLabel,
+    async (game) => {
+      await runtimeMessage({ type: "SET_ACTIVE_WEREWOLF_GAME", gameId: game.id });
+      state.activeMode = "werewolf";
+      state.lastGameMode = "werewolf";
+      state.activeWerewolfGameId = game.id;
+      closeOverlay("historyOverlay");
+      clearComposer();
+      renderMode();
+      await saveState2(state);
+    },
+    (game) => downloadMarkdown(game.title, werewolfGameMarkdown(game)),
+    deleteWerewolfGame
+  );
+  appendHistoryGameSection(
+    body,
+    "\u8FF7\u96FE\u8BAE\u4F1A",
+    state.clocktowerGames,
+    state.activeClocktowerGameId,
+    clocktowerStatusLabel,
+    async (game) => {
+      await runtimeMessage({ type: "SET_ACTIVE_CLOCKTOWER_GAME", gameId: game.id });
+      state.activeMode = "clocktower";
+      state.lastGameMode = "clocktower";
+      state.activeClocktowerGameId = game.id;
+      clocktowerSelectedTargets = [];
+      closeOverlay("historyOverlay");
+      clearComposer();
+      renderMode();
+      await saveState2(state);
+    },
+    (game) => downloadMarkdown(game.title, clocktowerGameMarkdown(game)),
+    deleteClocktowerGame
+  );
+  appendHistoryGameSection(
+    body,
+    "\u8C01\u662F\u5367\u5E95",
+    state.undercoverGames,
+    state.activeUndercoverGameId,
+    undercoverStatusLabel,
+    async (game) => {
+      await runtimeMessage({ type: "SET_ACTIVE_UNDERCOVER_GAME", gameId: game.id });
+      state.activeMode = "undercover";
+      state.lastGameMode = "undercover";
+      state.activeUndercoverGameId = game.id;
+      closeOverlay("historyOverlay");
+      clearComposer();
+      renderMode();
+      await saveState2(state);
+    },
+    (game) => downloadMarkdown(game.title, undercoverGameToMarkdown(game, providerLabel)),
+    deleteUndercoverGame
+  );
+  appendHistoryGameSection(
+    body,
+    "AI \u6D77\u9F9F\u6C64",
+    state.soupGames,
+    state.activeSoupGameId,
+    soupStatusLabel,
+    async (game) => {
+      await runtimeMessage({ type: "SET_ACTIVE_SOUP_GAME", gameId: game.id });
+      state.activeMode = "soup";
+      state.lastGameMode = "soup";
+      state.activeSoupGameId = game.id;
+      closeOverlay("historyOverlay");
+      clearComposer();
+      renderMode();
+      await saveState2(state);
+    },
+    (game) => downloadMarkdown(game.title, soupGameToMarkdown(game, providerLabel)),
+    deleteSoupGame
+  );
 }
 async function newConversation() {
   const mode = state.activeMode;
+  if (mode === "leaderboard") {
+    state.activeMode = "werewolf";
+    state.lastGameMode = "werewolf";
+    renderMode();
+    await saveState2(state);
+    return;
+  }
   if (mode === "werewolf") {
     const game = activeWerewolfGame();
     if (game?.status === "running" || game?.status === "waiting_human") return showComposerError("\u8BF7\u5148\u4E2D\u65AD\u5F53\u524D\u72FC\u4EBA\u6740\u5BF9\u5C40\u518D\u65B0\u5F00\u4E00\u5C40");
-    try {
-      await runtimeMessage({ type: "SET_ACTIVE_WEREWOLF_GAME" });
-      state.activeWerewolfGameId = void 0;
-      clearComposer();
-      renderMode();
-    } catch (error) {
-      showComposerError(error instanceof Error ? error.message : String(error));
-    }
+    await runtimeMessage({ type: "SET_ACTIVE_WEREWOLF_GAME" }).catch((e) => showComposerError(e.message));
+    state.activeWerewolfGameId = void 0;
+    clearComposer();
+    renderMode();
     return;
   }
   if (mode === "clocktower") {
     const game = activeClocktowerGame();
     if (game?.status === "running" || game?.status === "waiting_human") return showComposerError("\u8BF7\u5148\u4E2D\u65AD\u5F53\u524D\u8FF7\u96FE\u8BAE\u4F1A\u5BF9\u5C40\u518D\u65B0\u5F00\u4E00\u5C40");
-    try {
-      await runtimeMessage({ type: "SET_ACTIVE_CLOCKTOWER_GAME" });
-      state.activeClocktowerGameId = void 0;
-      clocktowerSelectedTargets = [];
-      clearComposer();
-      renderMode();
-    } catch (error) {
-      showComposerError(error instanceof Error ? error.message : String(error));
-    }
+    await runtimeMessage({ type: "SET_ACTIVE_CLOCKTOWER_GAME" }).catch((e) => showComposerError(e.message));
+    state.activeClocktowerGameId = void 0;
+    clocktowerSelectedTargets = [];
+    clearComposer();
+    renderMode();
+    return;
+  }
+  if (mode === "undercover") {
+    const game = activeUndercoverGame();
+    if (game?.status === "running" || game?.status === "waiting_human") return showComposerError("\u8BF7\u5148\u4E2D\u65AD\u5F53\u524D\u8C01\u662F\u5367\u5E95\u5BF9\u5C40\u518D\u65B0\u5F00\u4E00\u5C40");
+    await runtimeMessage({ type: "SET_ACTIVE_UNDERCOVER_GAME" }).catch((e) => showComposerError(e.message));
+    state.activeUndercoverGameId = void 0;
+    clearComposer();
+    renderMode();
+    return;
+  }
+  if (mode === "soup") {
+    const game = activeSoupGame();
+    if (game?.status === "running" || game?.status === "waiting_human") return showComposerError("\u8BF7\u5148\u4E2D\u65AD\u5F53\u524D\u6D77\u9F9F\u6C64\u5BF9\u5C40\u518D\u65B0\u5F00\u4E00\u5C40");
+    await runtimeMessage({ type: "SET_ACTIVE_SOUP_GAME" }).catch((e) => showComposerError(e.message));
+    state.activeSoupGameId = void 0;
+    clearComposer();
+    renderMode();
     return;
   }
   const current = activeSession();
-  if (current.execution?.status === "running") return showComposerError("\u8BF7\u5148\u4E2D\u65AD\u5F53\u524D\u5FAA\u73AF\u518D\u65B0\u5EFA\u4F1A\u8BDD");
+  if (current.execution?.status === "running" || Object.keys(current.pendingOperations ?? {}).length > 0) {
+    return showComposerError("\u8BF7\u5148\u4E2D\u65AD\u5F53\u524D\u6B63\u5728\u8FD0\u884C\u7684\u5BF9\u8BDD\u518D\u65B0\u5EFA\u4F1A\u8BDD");
+  }
   createSession(mode);
+  forceNextScrollBottom = true;
   clearComposer();
   renderMode();
-  await saveState(state);
+  await saveState2(state);
 }
 function openOverlay(idValue) {
   el(idValue).classList.remove("hidden");
@@ -6969,8 +8316,8 @@ function openOverlay(idValue) {
 function closeOverlay(idValue) {
   el(idValue).classList.add("hidden");
 }
-async function refreshStateFromStorage() {
-  state = await loadState();
+function applyIncomingState(loaded) {
+  state = loaded;
   uiBaseline = structuredClone(state);
   ensureActiveSession("qa");
   ensureActiveSession("roundtable");
@@ -6979,6 +8326,9 @@ async function refreshStateFromStorage() {
   if (!el("settingsOverlay").classList.contains("hidden")) renderSettings();
   if (!el("expertOverlay").classList.contains("hidden")) renderExpertPresets();
   if (!el("historyOverlay").classList.contains("hidden")) renderHistory();
+}
+async function refreshStateFromStorage() {
+  applyIncomingState(await loadState());
 }
 function wireOverlay(overlayId, closeButtonId) {
   const overlay = el(overlayId);
@@ -6989,11 +8339,26 @@ function wireOverlay(overlayId, closeButtonId) {
 }
 function wireEvents() {
   document.querySelectorAll(".mode-tab").forEach((tab) => tab.addEventListener("click", async () => {
-    state.activeMode = tab.dataset.mode;
-    if (isConversationMode(state.activeMode)) ensureActiveSession(state.activeMode);
+    const raw = tab.dataset.mode;
+    if (raw === "games") {
+      state.activeMode = state.lastGameMode ?? "werewolf";
+    } else {
+      state.activeMode = raw;
+      if (isConversationMode(state.activeMode)) ensureActiveSession(state.activeMode);
+    }
+    forceNextScrollBottom = true;
     clearComposer();
     renderMode();
-    await saveState(state);
+    await saveState2(state);
+  }));
+  document.querySelectorAll(".game-subtab[data-game-mode]").forEach((btn) => btn.addEventListener("click", async () => {
+    const gameMode = btn.dataset.gameMode;
+    state.activeMode = gameMode;
+    state.lastGameMode = gameMode;
+    forceNextScrollBottom = true;
+    clearComposer();
+    renderMode();
+    await saveState2(state);
   }));
   el("newConversationButton").addEventListener("click", () => void newConversation());
   el("fullscreenButton").addEventListener("click", () => void runtimeMessage({ type: "OPEN_FULLSCREEN" }));
@@ -7024,7 +8389,7 @@ function wireEvents() {
     const present = new Set(state.expertPresets.map((preset) => preset.id));
     const added = BUILTIN_EXPERT_PRESETS.filter((preset) => !present.has(preset.id));
     state.expertPresets.push(...structuredClone(added));
-    void saveState(state).then(() => {
+    void saveState2(state).then(() => {
       renderExpertPresets();
       if (state.activeMode === "expert") renderMessages();
       showComposerError(added.length ? `\u5DF2\u6DFB\u52A0 ${added.length} \u4E2A\u4E13\u5BB6\u6A21\u677F` : "\u7CBE\u9009\u6A21\u677F\u5DF2\u5168\u90E8\u5B58\u5728");
@@ -7044,8 +8409,8 @@ function wireEvents() {
   el("qiniuUpload").addEventListener("click", () => void runQiniuPresetAction("upload"));
   el("qiniuDownloadMerge").addEventListener("click", () => void runQiniuPresetAction("merge"));
   el("qiniuDownloadReplace").addEventListener("click", () => void runQiniuPresetAction("replace"));
-  for (const id2 of ["qiniuEndpoint", "qiniuAccessKey", "qiniuSecretKey"]) {
-    el(id2).addEventListener("input", updateQiniuPresetConfigState);
+  for (const fieldId of ["qiniuEndpoint", "qiniuAccessKey", "qiniuSecretKey"]) {
+    el(fieldId).addEventListener("input", updateQiniuPresetConfigState);
   }
   expertImportInput.addEventListener("change", () => {
     const file = expertImportInput.files?.[0];
@@ -7061,19 +8426,31 @@ function wireEvents() {
     if (files.length) void addFiles(files);
   });
   messageInput.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && state.activeMode === "qa") {
-      event.preventDefault();
-      if (!Object.keys(activeSession().pendingOperations ?? {}).length) void handleQaSend();
-      return;
-    }
-    if (event.key === "Enter" && !event.shiftKey && state.activeMode === "werewolf" && humanTextTurn(activeWerewolfGame()?.pendingHumanAction)) {
-      event.preventDefault();
-      void handleWerewolfHumanTextSend();
-      return;
-    }
-    if (event.key === "Enter" && !event.shiftKey && state.activeMode === "clocktower" && clocktowerHumanTextTurn(activeClocktowerGame()?.pendingHumanAction)) {
-      event.preventDefault();
-      void handleClocktowerHumanTextSend();
+    if (event.key === "Enter" && !event.shiftKey) {
+      if (state.activeMode === "qa") {
+        event.preventDefault();
+        if (!Object.keys(activeSession().pendingOperations ?? {}).length) void handleQaSend();
+        return;
+      }
+      if (state.activeMode === "werewolf" && humanTextTurn(activeWerewolfGame()?.pendingHumanAction)) {
+        event.preventDefault();
+        void handleWerewolfHumanTextSend();
+        return;
+      }
+      if (state.activeMode === "clocktower" && clocktowerHumanTextTurn(activeClocktowerGame()?.pendingHumanAction)) {
+        event.preventDefault();
+        void handleClocktowerHumanTextSend();
+        return;
+      }
+      if (state.activeMode === "undercover" && activeUndercoverGame()?.pendingHumanAction && !activeUndercoverGame().pendingHumanAction.expectedActions.length) {
+        event.preventDefault();
+        void handleUndercoverHumanTextSend();
+        return;
+      }
+      if (state.activeMode === "soup" && activeSoupGame()?.pendingHumanAction) {
+        event.preventDefault();
+        void handleSoupHumanSend(activeSoupGame()?.pendingHumanAction?.kind === "final_solve");
+      }
     }
   });
   qaSendButton.addEventListener("click", () => void handleQaSend());
@@ -7082,13 +8459,27 @@ function wireEvents() {
     if (!isConversationMode(state.activeMode)) return;
     const sessionId = activeSession().id;
     const provider = el("summaryProviderSelect").value;
-    if (!providerById[provider]) return showComposerError("\u8BF7\u9009\u62E9\u6C47\u603B\u6A21\u578B");
-    void runtimeMessage({ type: "SUMMARIZE_SESSION", sessionId, provider }).then(() => showComposerError("\u5DF2\u63D0\u4EA4\u6C47\u603B\u8BF7\u6C42")).catch((error) => showComposerError(error.message));
+    if (!providerById[provider]) return showComposerError("\u8BF7\u9009\u62E9\u8BC4\u5BA1\u6A21\u578B");
+    forceNextScrollBottom = true;
+    void runtimeMessage({ type: "SUMMARIZE_SESSION", sessionId, provider }).then(() => showComposerError("\u5DF2\u63D0\u4EA4\u6C47\u603B\u7ED3\u8BBA\u8BF7\u6C42")).catch((error) => showComposerError(error.message));
+  });
+  el("blindReviewActionButton").addEventListener("click", () => {
+    if (!isConversationMode(state.activeMode)) return;
+    const sessionId = activeSession().id;
+    const provider = el("summaryProviderSelect").value;
+    if (!providerById[provider]) return showComposerError("\u8BF7\u9009\u62E9\u76F2\u8BC4\u88C1\u5224\u6A21\u578B");
+    forceNextScrollBottom = true;
+    void runtimeMessage({ type: "BLIND_REVIEW_SESSION", sessionId, provider }).then(() => showComposerError("\u5DF2\u63D0\u4EA4\u533F\u540D\u76F2\u8BC4\u8BF7\u6C42\uFF08\u5019\u9009\u987A\u5E8F\u5DF2\u968F\u673A\u6253\u4E71\uFF09")).catch((error) => showComposerError(error.message));
   });
   el("werewolfActionButton").addEventListener("click", () => void handleWerewolfAction());
   el("werewolfHumanSendButton").addEventListener("click", () => void handleWerewolfHumanTextSend());
   el("clocktowerActionButton").addEventListener("click", () => void handleClocktowerAction());
   el("clocktowerHumanSendButton").addEventListener("click", () => void handleClocktowerHumanTextSend());
+  el("undercoverActionButton").addEventListener("click", () => void handleUndercoverAction());
+  el("undercoverHumanSendButton").addEventListener("click", () => void handleUndercoverHumanTextSend());
+  el("soupActionButton").addEventListener("click", () => void handleSoupAction());
+  el("soupAskButton").addEventListener("click", () => void handleSoupHumanSend(false));
+  el("soupSolveButton").addEventListener("click", () => void handleSoupHumanSend(true));
   roundRange.addEventListener("input", () => {
     roundNumber.value = roundRange.value;
   });
@@ -7098,7 +8489,7 @@ function wireEvents() {
     session.rounds = Number(roundRange.value);
     if (session.execution) session.execution.targetRounds = session.rounds;
     touchSession(session);
-    void saveState(state);
+    void saveState2(state);
   });
   roundNumber.addEventListener("change", () => {
     const session = activeSession();
@@ -7109,7 +8500,22 @@ function wireEvents() {
     roundNumber.value = String(value);
     roundRange.value = String(Math.min(8, value));
     touchSession(session);
-    void saveState(state);
+    void saveState2(state);
+  });
+  el("checkpointModeSelect").addEventListener("change", (event) => {
+    const session = activeSession();
+    if (!isSequentialMode(session.mode)) return;
+    session.checkpointMode = event.target.value;
+    touchSession(session);
+    void saveState2(state);
+  });
+  el("roundtableStyleSelect").addEventListener("change", (event) => {
+    const session = activeSession();
+    if (session.mode !== "roundtable") return;
+    session.roundtableStyle = event.target.value;
+    touchSession(session);
+    renderMode();
+    void saveState2(state);
   });
   chrome.runtime.onMessage.addListener((message) => {
     if (message?.source !== "background" || message.type !== "STREAM_DELTA") return;
@@ -7121,7 +8527,10 @@ function wireEvents() {
     if (isActiveConversation(owner)) updateStreamingBubbleInPlace(operation.messageId, text2);
   });
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === "local" && changes[STORAGE_KEY]) void refreshStateFromStorage();
+    if (areaName !== "local" || !changes[STORAGE_KEY]) return;
+    const nextVal = changes[STORAGE_KEY].newValue;
+    if (nextVal) applyIncomingState(normalizeLoadedState(nextVal));
+    else void refreshStateFromStorage();
   });
 }
 async function init() {
@@ -7136,7 +8545,7 @@ async function init() {
   renderSettings();
   renderExpertPresets();
   renderAttachmentTray();
-  await saveState(state);
+  await saveState2(state);
 }
 void init();
 /*! Bundled license information:

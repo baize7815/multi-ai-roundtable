@@ -6,7 +6,7 @@ Use your signed-in AI websites for parallel answers, sequential discussions, exp
 
 **Author:** [@baize7815](https://github.com/baize7815) · Chrome MV3 · TypeScript · Free, non-commercial community project · [中文](README.md)
 
-> **Source v0.2.5** (`main`): Improves private game first-send confirmation and deduplicated recovery across ten AI sites, adds bounded real-window wake-ups for throttled background pages, and clarifies Fog Council private whispers versus public discussion. Engine tests pass, but live logged-in Chrome gameplay still needs verification. **No v0.2.5 GitHub Release ZIP is published by this source update**; use the available stable ZIP on Releases or build v0.2.5 from source. [Release notes](docs/RELEASE_NOTES_v0.2.5.md).
+> **Source v0.2.6** adds Undercover and Turtle Soup games, a leaderboard, roundtable debates, anonymous reviews and checkpoints. The new features and live logged-in Chrome interactions still need verification. [Release notes](docs/RELEASE_NOTES_v0.2.6.md).
 
 ## Highlights
 

@@ -21,6 +21,19 @@
     } catch {
     }
   }
+  function sameConversationOriginUpgrade(baselineUrl, currentUrl, baselineCount) {
+    if (baselineUrl === currentUrl) return true;
+    if (baselineCount !== 0) return false;
+    try {
+      const before = new URL(baselineUrl);
+      const after = new URL(currentUrl);
+      if (before.origin !== after.origin) return false;
+      const homePaths = ["/", "/app", "/chat"];
+      return (homePaths.includes(before.pathname) || before.pathname.startsWith("/main/")) && after.pathname !== before.pathname;
+    } catch {
+      return false;
+    }
+  }
   function noteMonitorActivity(operationId) {
     monitorActivity.set(operationId, Date.now());
     if (Date.now() - lastFrameRenewal >= 1e4) {
@@ -28,8 +41,10 @@
       controlPageFrames("start");
     }
   }
-  async function saveResponseBaseline(operationId, provider, count) {
-    await chrome.storage.local.set({ [`${BASELINE_KEY_PREFIX}${operationId}`]: { provider, count, url: location.href } });
+  async function saveResponseBaseline(operationId, provider, count, lastKey) {
+    await chrome.storage.local.set({
+      [`${BASELINE_KEY_PREFIX}${operationId}`]: { provider, count, url: location.href, ...lastKey ? { lastKey } : {} }
+    });
   }
   async function confirmResponseBaseline(operationId) {
     const key = `${BASELINE_KEY_PREFIX}${operationId}`;
@@ -49,7 +64,7 @@
     while (Date.now() < deadline) {
       noteMonitorActivity(operationId);
       const count = readCount();
-      if (baseline.url === location.href && count >= baseline.count) {
+      if (sameConversationOriginUpgrade(baseline.url, location.href, baseline.count) && count >= baseline.count) {
         if (!stableSince || count !== lastCount) stableSince = Date.now();
         if (stableSince && Date.now() - stableSince >= 1e3) return baseline.count;
       } else stableSince = 0;
@@ -197,10 +212,13 @@
       if (pendingRecoveryChecks.get(options.operationId) === task) pendingRecoveryChecks.delete(options.operationId);
     }
   }
-  async function responseMatchesBaseline(operationId, provider, currentCount) {
+  async function responseMatchesBaseline(operationId, provider, currentCount, currentLastKey) {
     const saved = await chrome.storage.local.get(`${BASELINE_KEY_PREFIX}${operationId}`);
     const baseline = saved[`${BASELINE_KEY_PREFIX}${operationId}`];
-    return Boolean(baseline?.provider === provider && baseline.url === location.href && Number.isInteger(baseline.count) && baseline.count >= 0 && currentCount > baseline.count);
+    if (!baseline || baseline.provider !== provider || !Number.isInteger(baseline.count) || baseline.count < 0) return false;
+    if (!sameConversationOriginUpgrade(baseline.url, location.href, baseline.count)) return false;
+    if (currentCount > baseline.count) return true;
+    return Boolean(currentCount > 0 && currentLastKey && baseline.lastKey && currentLastKey !== baseline.lastKey);
   }
   function composerTextMatches(actual, expected) {
     const normalize = (value) => value.replace(/\s+/g, " ").trim();
@@ -462,10 +480,15 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
         return true;
       }
       if (message?.type === "PROVIDER_CANCEL") {
-        if (message.operationId) privateGameOperations.delete(String(message.operationId));
-        options.cancel(message.operationId).then(() => {
-          endOperationKeepAlive(message.operationId);
-          operationPhases.delete(message.operationId);
+        const cancelOpId = message.operationId ? String(message.operationId) : void 0;
+        if (cancelOpId) privateGameOperations.delete(cancelOpId);
+        options.cancel(cancelOpId).then(async () => {
+          endOperationKeepAlive(cancelOpId);
+          if (cancelOpId) {
+            operationPhases.delete(cancelOpId);
+            terminalEvents.delete(cancelOpId);
+            await chrome.storage.local.remove([`${BASELINE_KEY_PREFIX}${cancelOpId}`, `${TERMINAL_KEY_PREFIX}${cancelOpId}`]).catch(() => void 0);
+          }
           sendResponse({ success: true });
         }).catch((error) => sendResponse({ success: false, error: error instanceof Error ? error.message : String(error) }));
         return true;
@@ -636,7 +659,8 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
     if (generation === monitorAbort) emitProviderEvent({ type: "PROVIDER_ERROR", provider: PROVIDER, operationId, error: "\u667A\u8C31\u6E05\u8A00\u76D1\u542C\u8D85\u65F6\uFF0C\u672A\u786E\u8BA4\u56DE\u590D\u751F\u6210\u7ED3\u675F" });
   }
   async function tryFinalize(operationId) {
-    if (activeOperationId !== operationId || !await responseMatchesBaseline(operationId, PROVIDER, responseCount())) return false;
+    if (activeOperationId && activeOperationId !== operationId || !await responseMatchesBaseline(operationId, PROVIDER, responseCount())) return false;
+    activeOperationId = operationId;
     return recoverStableProviderReply({
       operationId,
       provider: PROVIDER,
@@ -666,15 +690,21 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
     if (activeOperationId !== operationId || generation !== monitorAbort) throw new Error("AI \u64CD\u4F5C\u5DF2\u4E2D\u65AD");
     const sendReady = document.querySelector(".enter-icon-container:not(.empty)");
     if (!(sendReady instanceof HTMLElement) || !visible(sendReady)) throw new Error("\u667A\u8C31\u6E05\u8A00\u53D1\u9001\u6309\u94AE\u5C1A\u672A\u8FDB\u5165\u53EF\u53D1\u9001\u72B6\u6001");
-    input.focus();
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-    input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    sendReady.click();
+    await sleep(80);
+    if ((input.value || "").trim()) {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    }
     await confirmProviderSubmission(operationId, {
       current: () => activeOperationId === operationId && generation === monitorAbort,
       submitted: () => questionElements().slice(baselineQuestionCount).some((question) => composerTextMatches(questionText(question), payload.text)),
       retry: () => {
         const fresh = findInput();
         if (fresh.value.trim() !== payload.text.trim()) return;
+        const btn = document.querySelector(".enter-icon-container:not(.empty)");
+        if (btn instanceof HTMLElement && visible(btn)) btn.click();
         const key = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
         fresh.dispatchEvent(new KeyboardEvent("keydown", key));
         fresh.dispatchEvent(new KeyboardEvent("keyup", key));

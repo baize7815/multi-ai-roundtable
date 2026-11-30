@@ -96,8 +96,9 @@ async function resumeMonitor(operationId: string): Promise<void> {
 }
 
 async function tryFinalize(operationId: string): Promise<boolean> {
-  if (activeOperationId !== operationId
+  if ((activeOperationId && activeOperationId !== operationId)
       || !await responseMatchesBaseline(operationId, PROVIDER, assistantElements().length)) return false;
+  activeOperationId = operationId;
   return recoverStableProviderReply({
     operationId,
     provider: PROVIDER,

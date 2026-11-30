@@ -3,17 +3,46 @@ import { playerAt } from './core';
 import { strictClocktowerActionInstruction } from './actions';
 import type {
   ClocktowerActionType,
+  ClocktowerEvent,
   ClocktowerGameSession,
   ClocktowerPendingTurn,
   ClocktowerPlayer,
+  ClocktowerRoleType,
   ClocktowerTurnKind
 } from './types';
+
+export const CLOCKTOWER_ROLE_TYPE_LABELS: Record<ClocktowerRoleType, string> = {
+  townsfolk: '镇民',
+  outsider: '外来者',
+  minion: '爪牙',
+  demon: '恶魔'
+};
+
+export function escapeClocktowerText(text: string): string {
+  return text
+    .replace(/\[\[ACTION[^\]]*\]\]/gi, (token) => token.replaceAll('[', '［').replaceAll(']', '］'))
+    .replace(/<\/?action>/gi, (token) => token.replace('<', '‹').replace('>', '›'))
+    .replace(/\[(CLOCKTOWER RULES|PUBLIC SCRIPT|YOUR PRIVATE STATE|PUBLIC \/ PRIVATE TIMELINE|CURRENT TURN|FORMAT REPAIR|STRICT MACHINE ACTION|MACHINE ACTION)([^\]]*)\]/gi, '［$1$2］')
+    .replace(/【严格机器动作】/g, '〖严格机器动作〗');
+}
 
 function visibleEvents(game: ClocktowerGameSession, seat: number) {
   return game.events.filter((event) => {
     if (event.visibility.type === 'public') return true;
     if (event.visibility.type === 'private') return event.visibility.seats.includes(seat);
     if (event.visibility.type === 'post_game') return game.status === 'ended';
+    return false;
+  });
+}
+
+export function clocktowerViewerEvents(game: ClocktowerGameSession, spectatorGodView = false): ClocktowerEvent[] {
+  const human = game.players.find((player) => player.controller === 'human');
+  const revealAll = game.status === 'ended' || (!human && spectatorGodView);
+  if (revealAll) return game.events;
+  return game.events.filter((event) => {
+    if (event.visibility.type === 'public') return true;
+    if (event.visibility.type === 'post_game') return game.status === 'ended';
+    if (event.visibility.type === 'private') return Boolean(human && event.visibility.seats.includes(human.seat));
     return false;
   });
 }
@@ -36,11 +65,13 @@ export function buildClocktowerBaseContext(game: ClocktowerGameSession, seat: nu
   const player = playerAt(game, seat);
   if (!player) throw new Error('玩家不存在');
   const perceived = clocktowerRoleById[player.perceivedCharacter];
-  const publicScript = TROUBLE_BREWING_ROLES.map((role) => `${role.name}（${role.type}）：${role.publicDescription}`).join('\n');
+  const publicScript = TROUBLE_BREWING_ROLES
+    .map((role) => `${role.name}（${CLOCKTOWER_ROLE_TYPE_LABELS[role.type]}）：${role.publicDescription}`)
+    .join('\n');
   const timeline = visibleEvents(game, seat)
     .filter((event) => event.type !== 'phase')
     .slice(-80)
-    .map((event) => event.authorSeat ? `${event.authorSeat}号：${event.content}` : `主持人：${event.content}`)
+    .map((event) => event.authorSeat ? `${event.authorSeat}号：${escapeClocktowerText(event.content)}` : `主持人：${event.content}`)
     .join('\n');
   return `[CLOCKTOWER RULES]
 你正在进行 经典身份剧本。只依据主持人给你的信息与公开发言推理。不要声称看到了其他玩家网页、系统状态或隐藏身份。
@@ -51,7 +82,7 @@ export function buildClocktowerBaseContext(game: ClocktowerGameSession, seat: nu
 ${publicScript}
 
 [YOUR PRIVATE STATE]
-你是 ${seat}号。你认为自己的角色是：${perceived.name}（${perceived.type}，${player.alignment === 'good' ? '善良' : '邪恶'}阵营）。
+你是 ${seat}号。你认为自己的角色是：${perceived.name}（${CLOCKTOWER_ROLE_TYPE_LABELS[perceived.type]}，${player.alignment === 'good' ? '善良' : '邪恶'}阵营）。
 你的角色说明：${perceived.publicDescription}
 状态：${player.alive ? '存活' : `已死亡，死者票${player.deadVoteAvailable ? '仍可用' : '已使用'}`}。
 ${evilInfo(game, player)}

@@ -218,21 +218,65 @@ assert.notEqual(secondDispatch.operationId, firstDispatch.operationId);
 assert.equal(resumableState.suspendedTurn, undefined);
 await holdEngine.interruptGame(resumable.id);
 
-const butlerGame = await engine.createGame({
-  playerCount: 6,
-  providerIds: ['doubao', 'deepseek', 'kimi', 'qwen', 'zhipu', 'gpt'] as any,
-  includeHuman: false,
-  humanSeat: 0,
-  scriptId: 'trouble-brewing',
-  setupMode: 'curated'
-});
-{
+// Non-leaky Butler tally-time validation tests (replaces leaky pre-commitment):
+// 1. Master (Seat 3) is never pre-interrogated out of seat order.
+// 2. Sober functioning Butler voting YES when Master votes NO has vote invalidated at tally time.
+// 3. Sober functioning Butler voting YES when Master votes YES has vote counted.
+// 4. Poisoned Butler voting YES when Master votes NO still has vote counted (malfunctioning restriction, zero meta-leak).
+async function runButlerVoteScenario(opts: {
+  poisoned?: boolean;
+  masterVotesYes: boolean;
+}) {
+  const dispatchedSeats: number[] = [];
+  const butlerEngine = createClocktowerEngine({
+    createFreshConversation: async (provider) => ({
+      tabId: ++tabSequence,
+      conversationUrl: `https://test.invalid/${provider}/${tabSequence}`
+    }),
+    send: async (provider, operationId, _payload, tabId, conversationUrl) => {
+      const actualTab = tabId ?? ++tabSequence;
+      const snapshot = await loadState();
+      const game = snapshot.clocktowerGames.find((item) => item.pendingTurn?.operationId === operationId);
+      const seat = game?.pendingTurn?.seat ?? 0;
+      if (game?.phase === 'vote') dispatchedSeats.push(seat);
+      queueMicrotask(async () => {
+        let text = '[[ACTION:PASS]]';
+        if (game?.phase === 'vote') {
+          if (seat === 1) text = '[[ACTION:VOTE_YES]]';
+          else if (seat === 2) text = '[[ACTION:VOTE_YES]]';
+          else if (seat === 3) text = opts.masterVotesYes ? '[[ACTION:VOTE_YES]]' : '[[ACTION:VOTE_NO]]';
+          else text = '[[ACTION:VOTE_NO]]';
+        }
+        await butlerEngine.handleProviderEvent({
+          type: 'PROVIDER_RESPONSE_COMPLETED',
+          provider,
+          operationId,
+          text
+        });
+      });
+      return { tabId: actualTab, conversationUrl: conversationUrl ?? `https://test.invalid/${provider}/${actualTab}` };
+    },
+    cancel: async () => undefined,
+    closeTab: async () => undefined
+  });
+
+  const created = await butlerEngine.createGame({
+    playerCount: 6,
+    providerIds: ['doubao', 'deepseek', 'kimi', 'qwen', 'zhipu', 'gpt'] as any,
+    includeHuman: false,
+    humanSeat: 0,
+    scriptId: 'trouble-brewing',
+    setupMode: 'curated'
+  });
+
   const persisted = await loadState();
-  const game = persisted.clocktowerGames.find((item) => item.id === butlerGame.id)!;
+  const game = persisted.clocktowerGames.find((item) => item.id === created.id)!;
   const butler = game.players.find((player) => player.seat === 1)!;
   butler.trueCharacter = 'butler';
   butler.perceivedCharacter = 'butler';
   butler.alignment = 'good';
+  butler.drunk = false;
+  butler.poisonedUntilDay = opts.poisoned ? game.day : undefined;
   game.currentButlerMasters['1'] = 3;
   game.phase = 'vote';
   game.status = 'paused';
@@ -242,8 +286,8 @@ const butlerGame = await engine.createGame({
     day: game.day,
     nominatorSeat: 2,
     nomineeSeat: 6,
-    votes: [],
-    deadVotesSpent: [],
+    votes: [] as number[],
+    deadVotesSpent: [] as number[],
     voteCommitments: {},
     threshold: 3,
     voteCount: 0,
@@ -253,22 +297,46 @@ const butlerGame = await engine.createGame({
   game.nominations.push(nomination);
   game.currentNominationId = nomination.id;
   await saveState(persisted);
-}
-await engine.resumeGame(butlerGame.id);
-{
-  const deadline = Date.now() + 3000;
-  let progressed = false;
+
+  await butlerEngine.resumeGame(created.id);
+  const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
-    const game = (await loadState()).clocktowerGames.find((item) => item.id === butlerGame.id)!;
-    const nomination = game.nominations.find((item) => item.id === 'butler-nomination')!;
-    if (nomination.voteCommitments['3'] === true && (game.cursor.index > 0 || game.phase !== 'vote')) {
-      progressed = true;
-      break;
+    const latest = (await loadState()).clocktowerGames.find((item) => item.id === created.id)!;
+    const latestNom = latest.nominations.find((item) => item.id === 'butler-nomination')!;
+    if (latestNom.resolved) {
+      await butlerEngine.interruptGame(created.id);
+      const refreshed = (await loadState()).clocktowerGames.find((item) => item.id === created.id)!;
+      return {
+        game: refreshed,
+        nomination: refreshed.nominations.find((item) => item.id === 'butler-nomination')!,
+        dispatchedSeats
+      };
     }
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  assert.equal(progressed, true, 'Butler 主人在后位时，预提交后必须继续推进而不是反复询问主人');
+  await butlerEngine.interruptGame(created.id);
+  throw new Error('Butler vote scenario did not resolve within timeout');
 }
-await engine.interruptGame(butlerGame.id);
+
+{
+  // Case A: Sober Butler votes YES, Master votes NO -> invalidated at resolveVote
+  const caseA = await runButlerVoteScenario({ masterVotesYes: false });
+  assert.deepEqual(caseA.dispatchedSeats, [1, 2, 3, 4, 5, 6], '投票必须严格按座位顺序依次询问，严禁提前向主人暴露侍从身份');
+  assert.deepEqual(caseA.nomination.votes, [2], '主人未投赞成票时，清醒侍从的赞成票应在结算时作废');
+  assert.equal(caseA.nomination.voteCount, 1);
+  assert.equal(caseA.game.events.some((event) => event.data?.kind === 'butler_invalidated'), true, '说书人私密日志应记录侍从票作废原因');
+
+  // Case B: Sober Butler votes YES, Master votes YES -> counted
+  const caseB = await runButlerVoteScenario({ masterVotesYes: true });
+  assert.deepEqual(caseB.dispatchedSeats, [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(caseB.nomination.votes, [1, 2, 3], '主人投赞成票时，清醒侍从的赞成票应正常计入');
+  assert.equal(caseB.nomination.voteCount, 3);
+
+  // Case C: Poisoned Butler votes YES, Master votes NO -> ability malfunctions, vote STILL counts
+  const caseC = await runButlerVoteScenario({ poisoned: true, masterVotesYes: false });
+  assert.deepEqual(caseC.dispatchedSeats, [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(caseC.nomination.votes, [1, 2], '中毒侍从能力失效，即使主人未举手其赞成票也不应被拦截或暴露中毒状态');
+  assert.equal(caseC.nomination.voteCount, 2);
+}
 
 console.log('clocktower engine tests passed');

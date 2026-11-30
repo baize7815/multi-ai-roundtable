@@ -21,6 +21,19 @@
     } catch {
     }
   }
+  function sameConversationOriginUpgrade(baselineUrl, currentUrl, baselineCount) {
+    if (baselineUrl === currentUrl) return true;
+    if (baselineCount !== 0) return false;
+    try {
+      const before = new URL(baselineUrl);
+      const after = new URL(currentUrl);
+      if (before.origin !== after.origin) return false;
+      const homePaths = ["/", "/app", "/chat"];
+      return (homePaths.includes(before.pathname) || before.pathname.startsWith("/main/")) && after.pathname !== before.pathname;
+    } catch {
+      return false;
+    }
+  }
   function noteMonitorActivity(operationId) {
     monitorActivity.set(operationId, Date.now());
     if (Date.now() - lastFrameRenewal >= 1e4) {
@@ -28,8 +41,10 @@
       controlPageFrames("start");
     }
   }
-  async function saveResponseBaseline(operationId, provider, count) {
-    await chrome.storage.local.set({ [`${BASELINE_KEY_PREFIX}${operationId}`]: { provider, count, url: location.href } });
+  async function saveResponseBaseline(operationId, provider, count, lastKey) {
+    await chrome.storage.local.set({
+      [`${BASELINE_KEY_PREFIX}${operationId}`]: { provider, count, url: location.href, ...lastKey ? { lastKey } : {} }
+    });
   }
   async function confirmResponseBaseline(operationId) {
     const key = `${BASELINE_KEY_PREFIX}${operationId}`;
@@ -49,7 +64,7 @@
     while (Date.now() < deadline) {
       noteMonitorActivity(operationId);
       const count = readCount();
-      if (baseline.url === location.href && count >= baseline.count) {
+      if (sameConversationOriginUpgrade(baseline.url, location.href, baseline.count) && count >= baseline.count) {
         if (!stableSince || count !== lastCount) stableSince = Date.now();
         if (stableSince && Date.now() - stableSince >= 1e3) return baseline.count;
       } else stableSince = 0;
@@ -197,10 +212,13 @@
       if (pendingRecoveryChecks.get(options.operationId) === task) pendingRecoveryChecks.delete(options.operationId);
     }
   }
-  async function responseMatchesBaseline(operationId, provider, currentCount) {
+  async function responseMatchesBaseline(operationId, provider, currentCount, currentLastKey) {
     const saved = await chrome.storage.local.get(`${BASELINE_KEY_PREFIX}${operationId}`);
     const baseline = saved[`${BASELINE_KEY_PREFIX}${operationId}`];
-    return Boolean(baseline?.provider === provider && baseline.url === location.href && Number.isInteger(baseline.count) && baseline.count >= 0 && currentCount > baseline.count);
+    if (!baseline || baseline.provider !== provider || !Number.isInteger(baseline.count) || baseline.count < 0) return false;
+    if (!sameConversationOriginUpgrade(baseline.url, location.href, baseline.count)) return false;
+    if (currentCount > baseline.count) return true;
+    return Boolean(currentCount > 0 && currentLastKey && baseline.lastKey && currentLastKey !== baseline.lastKey);
   }
   function composerTextMatches(actual, expected) {
     const normalize = (value) => value.replace(/\s+/g, " ").trim();
@@ -466,10 +484,15 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
         return true;
       }
       if (message?.type === "PROVIDER_CANCEL") {
-        if (message.operationId) privateGameOperations.delete(String(message.operationId));
-        options.cancel(message.operationId).then(() => {
-          endOperationKeepAlive(message.operationId);
-          operationPhases.delete(message.operationId);
+        const cancelOpId = message.operationId ? String(message.operationId) : void 0;
+        if (cancelOpId) privateGameOperations.delete(cancelOpId);
+        options.cancel(cancelOpId).then(async () => {
+          endOperationKeepAlive(cancelOpId);
+          if (cancelOpId) {
+            operationPhases.delete(cancelOpId);
+            terminalEvents.delete(cancelOpId);
+            await chrome.storage.local.remove([`${BASELINE_KEY_PREFIX}${cancelOpId}`, `${TERMINAL_KEY_PREFIX}${cancelOpId}`]).catch(() => void 0);
+          }
           sendResponse({ success: true });
         }).catch((error) => sendResponse({ success: false, error: error instanceof Error ? error.message : String(error) }));
         return true;
@@ -610,7 +633,8 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
     startMonitor(operationId, generation, baselineCount);
   }
   async function tryFinalize(operationId) {
-    if (activeOperationId !== operationId || !await responseMatchesBaseline(operationId, PROVIDER, assistantElements().length)) return false;
+    if (activeOperationId && activeOperationId !== operationId || !await responseMatchesBaseline(operationId, PROVIDER, assistantElements().length)) return false;
+    activeOperationId = operationId;
     return recoverStableProviderReply({
       operationId,
       provider: PROVIDER,

@@ -14,14 +14,19 @@ const LEGACY_STORAGE_KEY = 'multiAiRoundtableStateV1';
 
 export const DEFAULT_STATE: PersistedState = {
   activeMode: 'qa',
+  lastGameMode: 'werewolf',
   settings: {
     replyAcceleration: true,
     replyAccelerationMode: 'background_pump',
+    spectatorGodView: false,
     qaProviders: ['doubao', 'deepseek'],
     qaPresetByProvider: {},
     roundtableProviders: ['doubao', 'deepseek'],
     werewolfProviders: ['doubao', 'deepseek', 'kimi', 'qwen', 'zhipu', 'gpt', 'gemini', 'grok'],
     clocktowerProviders: ['doubao', 'deepseek', 'kimi', 'qwen', 'zhipu', 'gpt', 'gemini', 'grok'],
+    undercoverProviders: ['doubao', 'deepseek', 'kimi', 'qwen', 'zhipu', 'gpt'],
+    soupHostProvider: 'deepseek',
+    soupProviders: ['doubao', 'kimi', 'qwen'],
     expertPresetByProvider: {}
   },
   expertPresets: structuredClone(BUILTIN_EXPERT_PRESETS),
@@ -43,6 +48,24 @@ export const DEFAULT_STATE: PersistedState = {
     humanSeat: 0,
     scriptId: 'trouble-brewing',
     setupMode: 'curated'
+  },
+  undercoverGames: [],
+  undercoverSetup: {
+    playerCount: 5,
+    providerIds: ['doubao', 'deepseek', 'kimi', 'qwen', 'zhipu'],
+    includeHuman: false,
+    humanSeat: 0,
+    undercoverCount: 1
+  },
+  soupGames: [],
+  soupSetup: {
+    detectiveCount: 3,
+    hostProviderId: 'deepseek',
+    detectiveProviderIds: ['doubao', 'kimi', 'qwen'],
+    includeHuman: false,
+    humanSeat: 0,
+    maxQuestions: 8,
+    puzzleId: 'random'
   }
 };
 
@@ -58,6 +81,8 @@ export function createConversationSession(mode: ConversationMode): ConversationS
     bindings: {},
     needsFreshConversations: true,
     rounds: 2,
+    roundtableStyle: 'free',
+    checkpointMode: 'off',
     expertInitializedProviders: []
   };
 }
@@ -93,24 +118,61 @@ function migrateLegacy(legacy: LegacyState): PersistedState {
   );
   const expert = createConversationSession('expert');
   return {
+    ...structuredClone(DEFAULT_STATE),
     activeMode: legacy.activeMode ?? 'qa',
     settings: {
-      replyAcceleration: true,
-      replyAccelerationMode: 'background_pump',
+      ...structuredClone(DEFAULT_STATE.settings),
       qaProviders: legacy.settings?.qaProviders ?? DEFAULT_STATE.settings.qaProviders,
-      qaPresetByProvider: {},
-      roundtableProviders: legacy.settings?.roundtableProviders ?? DEFAULT_STATE.settings.roundtableProviders,
-      werewolfProviders: DEFAULT_STATE.settings.werewolfProviders,
-      clocktowerProviders: DEFAULT_STATE.settings.clocktowerProviders,
-      expertPresetByProvider: {}
+      roundtableProviders: legacy.settings?.roundtableProviders ?? DEFAULT_STATE.settings.roundtableProviders
     },
-    expertPresets: structuredClone(BUILTIN_EXPERT_PRESETS),
     conversations: [qa, roundtable, expert],
-    activeConversationIds: { qa: qa.id, roundtable: roundtable.id, expert: expert.id },
-    werewolfGames: [],
-    werewolfSetup: structuredClone(DEFAULT_STATE.werewolfSetup),
-    clocktowerGames: [],
-    clocktowerSetup: structuredClone(DEFAULT_STATE.clocktowerSetup)
+    activeConversationIds: { qa: qa.id, roundtable: roundtable.id, expert: expert.id }
+  };
+}
+
+export function normalizeLoadedState(stored: Partial<PersistedState>): PersistedState {
+  const activeMode = stored.activeMode === ('fog_council' as string) ? 'clocktower' : (stored.activeMode ?? 'qa');
+  const legacyDisabledAcceleration = stored.settings?.replyAcceleration === false && !stored.settings?.replyAccelerationMode;
+  return {
+    ...DEFAULT_STATE,
+    ...stored,
+    activeMode,
+    lastGameMode: stored.lastGameMode ?? (
+      activeMode === 'werewolf' || activeMode === 'clocktower' || activeMode === 'undercover' || activeMode === 'soup' || activeMode === 'leaderboard'
+        ? activeMode
+        : 'werewolf'
+    ),
+    settings: {
+      replyAcceleration: stored.settings?.replyAcceleration ?? true,
+      replyAccelerationMode: legacyDisabledAcceleration
+        ? 'background_pump'
+        : (stored.settings?.replyAccelerationMode ?? 'background_pump'),
+      spectatorGodView: stored.settings?.spectatorGodView ?? false,
+      qaProviders: stored.settings?.qaProviders ?? DEFAULT_STATE.settings.qaProviders,
+      qaPresetByProvider: stored.settings?.qaPresetByProvider ?? {},
+      roundtableProviders: stored.settings?.roundtableProviders ?? DEFAULT_STATE.settings.roundtableProviders,
+      werewolfProviders: stored.settings?.werewolfProviders ?? DEFAULT_STATE.settings.werewolfProviders,
+      clocktowerProviders: stored.settings?.clocktowerProviders ?? DEFAULT_STATE.settings.clocktowerProviders,
+      undercoverProviders: stored.settings?.undercoverProviders ?? DEFAULT_STATE.settings.undercoverProviders,
+      soupHostProvider: stored.settings?.soupHostProvider ?? DEFAULT_STATE.settings.soupHostProvider,
+      soupProviders: stored.settings?.soupProviders ?? DEFAULT_STATE.settings.soupProviders,
+      expertPresetByProvider: stored.settings?.expertPresetByProvider ?? {}
+    },
+    expertPresets: stored.expertPresets ?? structuredClone(BUILTIN_EXPERT_PRESETS),
+    conversations: stored.conversations ?? [],
+    activeConversationIds: stored.activeConversationIds ?? {},
+    werewolfGames: stored.werewolfGames ?? [],
+    activeWerewolfGameId: stored.activeWerewolfGameId,
+    werewolfSetup: stored.werewolfSetup ?? structuredClone(DEFAULT_STATE.werewolfSetup),
+    clocktowerGames: stored.clocktowerGames ?? [],
+    activeClocktowerGameId: stored.activeClocktowerGameId,
+    clocktowerSetup: stored.clocktowerSetup ?? structuredClone(DEFAULT_STATE.clocktowerSetup),
+    undercoverGames: stored.undercoverGames ?? [],
+    activeUndercoverGameId: stored.activeUndercoverGameId,
+    undercoverSetup: stored.undercoverSetup ?? structuredClone(DEFAULT_STATE.undercoverSetup),
+    soupGames: stored.soupGames ?? [],
+    activeSoupGameId: stored.activeSoupGameId,
+    soupSetup: stored.soupSetup ?? structuredClone(DEFAULT_STATE.soupSetup)
   };
 }
 
@@ -121,32 +183,7 @@ export async function loadState(): Promise<PersistedState> {
     const legacy = result[LEGACY_STORAGE_KEY] as LegacyState | undefined;
     return legacy ? migrateLegacy(legacy) : structuredClone(DEFAULT_STATE);
   }
-  return {
-    ...DEFAULT_STATE,
-    ...stored,
-    // The public 0.2.0 build used a different experimental game mode ID.
-    // Do not let its saved tab selection break the restored local game UI.
-    activeMode: stored.activeMode === ('fog_council' as string) ? 'clocktower' : (stored.activeMode ?? 'qa'),
-    settings: {
-      replyAcceleration: stored.settings?.replyAcceleration ?? true,
-      replyAccelerationMode: stored.settings?.replyAccelerationMode ?? 'background_pump',
-      qaProviders: stored.settings?.qaProviders ?? DEFAULT_STATE.settings.qaProviders,
-      qaPresetByProvider: stored.settings?.qaPresetByProvider ?? {},
-      roundtableProviders: stored.settings?.roundtableProviders ?? DEFAULT_STATE.settings.roundtableProviders,
-      werewolfProviders: stored.settings?.werewolfProviders ?? DEFAULT_STATE.settings.werewolfProviders,
-      clocktowerProviders: stored.settings?.clocktowerProviders ?? DEFAULT_STATE.settings.clocktowerProviders,
-      expertPresetByProvider: stored.settings?.expertPresetByProvider ?? {}
-    },
-    expertPresets: stored.expertPresets ?? [],
-    conversations: stored.conversations ?? [],
-    activeConversationIds: stored.activeConversationIds ?? {},
-    werewolfGames: stored.werewolfGames ?? [],
-    activeWerewolfGameId: stored.activeWerewolfGameId,
-    werewolfSetup: stored.werewolfSetup ?? structuredClone(DEFAULT_STATE.werewolfSetup),
-    clocktowerGames: stored.clocktowerGames ?? [],
-    activeClocktowerGameId: stored.activeClocktowerGameId,
-    clocktowerSetup: stored.clocktowerSetup ?? structuredClone(DEFAULT_STATE.clocktowerSetup)
-  };
+  return normalizeLoadedState(stored);
 }
 
 export async function saveState(state: PersistedState): Promise<void> {

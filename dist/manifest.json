@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Multi AI Roundtable",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Connect 10 logged-in AI web apps for parallel chat, AI roundtables, experts and original social deduction games.",
   "permissions": [
     "sidePanel",
@@ -44,7 +44,7 @@
   "content_scripts": [
     {
       "matches": [
-        "https://www.doubao.com/chat*",
+        "https://www.doubao.com/*",
         "https://chat.deepseek.com/*",
         "https://www.kimi.com/*",
         "https://www.qianwen.com/*",
@@ -88,7 +88,7 @@
     },
     {
       "matches": [
-        "https://www.doubao.com/chat*"
+        "https://www.doubao.com/*"
       ],
       "js": [
         "content/doubao-bootstrap.js"
@@ -97,7 +97,7 @@
     },
     {
       "matches": [
-        "https://www.doubao.com/chat*"
+        "https://www.doubao.com/*"
       ],
       "js": [
         "content/doubao.js"

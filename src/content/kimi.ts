@@ -80,7 +80,10 @@ async function monitorResponse(operationId: string, generation: number, baseline
     }
     await waitForDomMutation();
   }
-  if (generation === monitorAbort) emitProviderEvent({ type: 'PROVIDER_ERROR', provider: PROVIDER, operationId, error: 'Kimi 监听超时，未确认回复生成结束' });
+  if (generation === monitorAbort) {
+    await chrome.storage.local.remove(`${JOURNAL_PREFIX}${operationId}`).catch(() => undefined);
+    emitProviderEvent({ type: 'PROVIDER_ERROR', provider: PROVIDER, operationId, error: 'Kimi 监听超时，未确认回复生成结束' });
+  }
 }
 
 function startMonitor(operationId: string, generation: number, baselineCount: number): void {
@@ -95,11 +98,12 @@ function inputMatchesPayload(input: HTMLElement, text: string): boolean {
 }
 
 async function tryFinalize(operationId: string): Promise<boolean> {
-  if (activeOperationId !== operationId) return false;
+  if (activeOperationId && activeOperationId !== operationId) return false;
   const key = `${JOURNAL_PREFIX}${operationId}`;
   const saved = await chrome.storage.local.get(key);
   const marker = saved[key] as OperationJournal | undefined;
   if (!marker || marker.operationId !== operationId || !Number.isInteger(marker.baselineCount)) return false;
+  activeOperationId = operationId;
   return recoverStableProviderReply({
     operationId, provider: PROVIDER,
     readSnapshot: () => ({

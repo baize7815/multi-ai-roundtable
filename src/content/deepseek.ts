@@ -36,20 +36,37 @@ async function uploadAttachments(payload: ComposerPayload): Promise<void> {
   await sleep(600);
 }
 
-function latestFinalResponse(): Element | null {
+function isThinkingElement(element: Element): boolean {
+  return Boolean(element.closest('.ds-think-content, [data-testid*="thinking"], [data-testid*="reasoning"]'));
+}
+
+function assistantAnswerEntries(): Array<{ node: Element; key?: string }> {
+  const rows = [...document.querySelectorAll<HTMLElement>('[data-virtual-list-item-key]')].filter(visible);
+  if (rows.length) {
+    const entries: Array<{ node: Element; key?: string }> = [];
+    for (const row of rows) {
+      const main = row.querySelector('.ds-markdown.ds-assistant-message-main-content');
+      const fallback = main ?? [...row.querySelectorAll('.ds-markdown')].find((item) => visible(item) && !isThinkingElement(item));
+      if (fallback && visible(fallback) && !isThinkingElement(fallback)) {
+        entries.push({ node: fallback, key: row.getAttribute('data-virtual-list-item-key') ?? undefined });
+      }
+    }
+    if (entries.length) return entries;
+  }
   const selectors = ['.ds-markdown', 'div[class*="markdown"]', '[data-message-role="assistant"]', '[data-testid*="assistant"]'];
   for (const selector of selectors) {
-    const matches = [...document.querySelectorAll(selector)].filter(visible);
-    const latest = matches.at(-1);
-    if (latest) {
-      // Scope final extraction to the newest message, never the last final
-      // block from a previous turn while the new turn is still thinking.
-      const row = latest.closest('[data-virtual-list-item-key]');
-      const final = row?.querySelector('.ds-markdown.ds-assistant-message-main-content') ?? latest;
-      return final.closest('.ds-think-content, [data-testid*="thinking"], [data-testid*="reasoning"]') ? null : final;
-    }
+    const matches = [...document.querySelectorAll(selector)].filter((item) => visible(item) && !isThinkingElement(item));
+    if (matches.length) return matches.map((node) => ({ node, key: node.closest('[data-virtual-list-item-key]')?.getAttribute('data-virtual-list-item-key') ?? undefined }));
   }
-  return null;
+  return [];
+}
+
+function latestFinalResponse(): Element | null {
+  return assistantAnswerEntries().at(-1)?.node ?? null;
+}
+
+function latestAnswerKey(): string | undefined {
+  return assistantAnswerEntries().at(-1)?.key;
 }
 
 function readResponse(): string {
@@ -57,12 +74,7 @@ function readResponse(): string {
 }
 
 function responseCount(): number {
-  const selectors = ['.ds-markdown', 'div[class*="markdown"]', '[data-message-role="assistant"]', '[data-testid*="assistant"]'];
-  for (const selector of selectors) {
-    const matches = [...document.querySelectorAll(selector)].filter(visible);
-    if (matches.length) return matches.length;
-  }
-  return 0;
+  return assistantAnswerEntries().length;
 }
 
 function responseLooksComplete(): boolean {
@@ -71,15 +83,17 @@ function responseLooksComplete(): boolean {
   return Boolean(row?.querySelector('[aria-label="Read aloud"], [title="Read aloud"], [aria-label="朗读"], [title="朗读"]'));
 }
 
-async function monitorResponse(operationId: string, generation: number, baselineCount: number): Promise<void> {
+async function monitorResponse(operationId: string, generation: number, baselineCount: number, baselineAnswerKeys?: Set<string>): Promise<void> {
   let started = false;
   let last = '';
   let lastChangeAt = Date.now();
   const startedAt = Date.now();
   while (generation === monitorAbort && Date.now() - startedAt < PROVIDER_MONITOR_MAX_MS) {
     noteMonitorActivity(operationId);
-    const count = responseCount();
-    if (!started && count <= baselineCount) {
+    const entries = assistantAnswerEntries();
+    const count = entries.length;
+    const hasNewKey = Boolean(baselineAnswerKeys && entries.some((entry) => entry.key && !baselineAnswerKeys.has(entry.key)));
+    if (!started && count <= baselineCount && !hasNewKey) {
       await waitForDomMutation();
       continue;
     }
@@ -109,8 +123,9 @@ async function monitorResponse(operationId: string, generation: number, baseline
 
 
 async function tryFinalize(operationId: string): Promise<boolean> {
-  if (activeOperationId !== operationId
-    || !await responseMatchesBaseline(operationId, PROVIDER, responseCount())) return false;
+  if ((activeOperationId && activeOperationId !== operationId)
+    || !await responseMatchesBaseline(operationId, PROVIDER, responseCount(), latestAnswerKey())) return false;
+  activeOperationId = operationId;
   return recoverStableProviderReply({
     operationId, provider: PROVIDER,
     readSnapshot: () => ({
@@ -127,9 +142,11 @@ async function send(payload: ComposerPayload, operationId: string): Promise<void
   monitorAbort += 1;
   const generation = monitorAbort;
   const input = findInput();
-  const baselineCount = responseCount();
+  const initialEntries = assistantAnswerEntries();
+  const baselineCount = initialEntries.length;
+  const baselineAnswerKeys = new Set(initialEntries.map((item) => item.key).filter((key): key is string => Boolean(key)));
   const baselineRows = new Set([...document.querySelectorAll('[data-virtual-list-item-key]')].map((row) => row.getAttribute('data-virtual-list-item-key')));
-  await saveResponseBaseline(operationId, PROVIDER, baselineCount);
+  await saveResponseBaseline(operationId, PROVIDER, baselineCount, initialEntries.at(-1)?.key);
   await uploadAttachments(payload);
   if (activeOperationId !== operationId || generation !== monitorAbort) throw new Error('AI 操作已中断');
   input.focus();
@@ -156,11 +173,11 @@ async function send(payload: ComposerPayload, operationId: string): Promise<void
     retry: () => { const fresh = findInput(); if (fresh.value.trim() === payload.text.trim()) findSendButton(fresh)?.click(); }
   });
   await confirmResponseBaseline(operationId);
-  startMonitor(operationId, generation, baselineCount);
+  startMonitor(operationId, generation, baselineCount, baselineAnswerKeys);
 }
 
-function startMonitor(operationId: string, generation: number, baselineCount: number): void {
-  void monitorResponse(operationId, generation, baselineCount).catch((error: unknown) => {
+function startMonitor(operationId: string, generation: number, baselineCount: number, baselineAnswerKeys?: Set<string>): void {
+  void monitorResponse(operationId, generation, baselineCount, baselineAnswerKeys).catch((error: unknown) => {
     if (generation !== monitorAbort) return;
     emitProviderEvent({
       type: 'PROVIDER_ERROR',

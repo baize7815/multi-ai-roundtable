@@ -138,8 +138,9 @@ async function monitorResponse(operationId: string, generation: number, baseline
 }
 
 async function tryFinalize(operationId: string): Promise<boolean> {
-  if (activeOperationId !== operationId
+  if ((activeOperationId && activeOperationId !== operationId)
       || !await responseMatchesBaseline(operationId, PROVIDER, responseCount())) return false;
+  activeOperationId = operationId;
   return recoverStableProviderReply({
     operationId,
     provider: PROVIDER,
@@ -167,9 +168,13 @@ async function send(payload: ComposerPayload, operationId: string): Promise<void
   if (activeOperationId !== operationId || generation !== monitorAbort) throw new Error('AI 操作已中断');
   const sendReady = document.querySelector('.enter-icon-container:not(.empty)');
   if (!(sendReady instanceof HTMLElement) || !visible(sendReady)) throw new Error('智谱清言发送按钮尚未进入可发送状态');
-  input.focus();
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-  input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+  sendReady.click();
+  await sleep(80);
+  if ((input.value || '').trim()) {
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+  }
   await confirmProviderSubmission(operationId, {
     current: () => activeOperationId === operationId && generation === monitorAbort,
     submitted: () => questionElements()
@@ -178,6 +183,8 @@ async function send(payload: ComposerPayload, operationId: string): Promise<void
     retry: () => {
       const fresh = findInput();
       if (fresh.value.trim() !== payload.text.trim()) return;
+      const btn = document.querySelector('.enter-icon-container:not(.empty)');
+      if (btn instanceof HTMLElement && visible(btn)) btn.click();
       const key = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
       fresh.dispatchEvent(new KeyboardEvent('keydown', key));
       fresh.dispatchEvent(new KeyboardEvent('keyup', key));

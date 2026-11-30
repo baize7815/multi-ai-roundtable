@@ -180,12 +180,16 @@ export function markDead(game: ClocktowerGameSession, seat: number, reason: stri
 
 function transformToImp(game: ClocktowerGameSession, player: ClocktowerPlayer, reason: string): void {
   const from = player.trueCharacter;
+  if (from === 'poisoner') {
+    for (const item of game.players) item.poisonedUntilDay = undefined;
+    game.currentPoisonedSeat = undefined;
+  }
   player.trueCharacter = 'imp';
   player.perceivedCharacter = 'imp';
   player.alignment = 'evil';
   player.drunk = false;
   player.poisonedUntilDay = undefined;
-  addClocktowerEvent(game, 'role_change', `你已从${clocktowerRoleById[from].name}变成小恶魔。`, { type: 'private', seats: [player.seat] }, player.seat, { from, to: 'imp', reason });
+  addClocktowerEvent(game, 'role_change', `你已从${clocktowerRoleById[from].name}变成${clocktowerRoleById.imp.name}。`, { type: 'private', seats: [player.seat] }, player.seat, { from, to: 'imp', reason });
 }
 
 export function handleDemonDeathReplacement(game: ClocktowerGameSession, demonSeat: number, selfKill = false): boolean {

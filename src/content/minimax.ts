@@ -354,9 +354,10 @@ function startMonitor(operationId: string, generation: number, marker: Operation
 }
 
 async function tryFinalize(operationId: string): Promise<boolean> {
-  if (activeOperationId !== operationId) return false;
+  if (activeOperationId && activeOperationId !== operationId) return false;
   const marker = await loadJournal(operationId);
   if (!marker) return false;
+  activeOperationId = operationId;
   return recoverStableProviderReply({
     operationId, provider: PROVIDER,
     readSnapshot: () => ({

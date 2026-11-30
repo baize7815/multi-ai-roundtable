@@ -83,8 +83,9 @@ async function monitorResponse(operationId: string, generation: number, baseline
 }
 
 async function tryFinalize(operationId: string): Promise<boolean> {
-  if (activeOperationId !== operationId
+  if ((activeOperationId && activeOperationId !== operationId)
       || !await responseMatchesBaseline(operationId, PROVIDER, responseCount())) return false;
+  activeOperationId = operationId;
   return recoverStableProviderReply({
     operationId,
     provider: PROVIDER,

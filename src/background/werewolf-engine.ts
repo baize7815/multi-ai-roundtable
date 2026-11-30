@@ -115,9 +115,30 @@ function enterPhase(game: WerewolfGameSession, phase: WerewolfGameSession['phase
 }
 
 function tallyText(votes: Record<string, number>): string {
-  const counts = new Map<number, number>();
-  for (const target of Object.values(votes)) counts.set(target, (counts.get(target) ?? 0) + 1);
-  return [...counts.entries()].sort((a, b) => a[0] - b[0]).map(([seat, count]) => `${seat}号 ${count}票`).join('，') || '无人投票';
+  const votersByTarget = new Map<number, number[]>();
+  for (const [voterRaw, target] of Object.entries(votes)) {
+    const voter = Number(voterRaw);
+    const list = votersByTarget.get(target) ?? [];
+    if (Number.isInteger(voter)) list.push(voter);
+    votersByTarget.set(target, list);
+  }
+  return [...votersByTarget.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([seat, voters]) => {
+      const sortedVoters = voters.sort((a, b) => a - b).map((v) => `${v}号`).join('、');
+      return `${seat}号 ${voters.length}票${sortedVoters ? `（${sortedVoters}投）` : ''}`;
+    })
+    .join('，') || '无人投票';
+}
+
+function orderedDaySpeechSeats(game: WerewolfGameSession): number[] {
+  const seats = aliveSeats(game);
+  if (seats.length <= 1) return seats;
+  const lastNightDead = game.night.deaths.at(-1)?.seat;
+  const anchor = lastNightDead ?? (((game.day - 1) % game.players.length) + 1);
+  const nextIndex = seats.findIndex((seat) => seat > anchor);
+  const start = nextIndex >= 0 ? nextIndex : 0;
+  return [...seats.slice(start), ...seats.slice(0, start)];
 }
 
 function eventExists(game: WerewolfGameSession, type: WerewolfGameSession['events'][number]['type'], seat: number, day: number): boolean {
@@ -299,7 +320,12 @@ function nextStep(game: WerewolfGameSession): { dispatch?: WerewolfPendingTurn; 
       return { changed: true };
     }
     case 'wolf_vote': {
-      if (game.cursor.index < game.cursor.queue.length) return prepare({ seat: game.cursor.queue[game.cursor.index], kind: 'kill', expectedActions: ['kill'], allowedTargets: alive() });
+      if (game.cursor.index < game.cursor.queue.length) {
+        const rawTargets = game.rulesetSnapshot.wolvesMaySelfKill
+          ? alive()
+          : alive().filter((seat) => playerBySeat(game, seat)?.role !== 'wolf');
+        return prepare({ seat: game.cursor.queue[game.cursor.index], kind: 'kill', expectedActions: ['kill'], allowedTargets: rawTargets.length ? rawTargets : alive() });
+      }
       const result = uniqueHighestTarget(game.night.wolfVotes);
       addGameEvent(game, 'notice', `狼队首轮刀人票型：${tallyText(game.night.wolfVotes)}。`, { type: 'wolf' }, undefined, { day: game.day });
       if (result.target) {
@@ -368,7 +394,7 @@ function nextStep(game: WerewolfGameSession): { dispatch?: WerewolfPendingTurn; 
       return { changed: true };
     }
     case 'dawn': {
-      enterPhase(game, 'day_speech', alive());
+      enterPhase(game, 'day_speech', orderedDaySpeechSeats(game));
       return { changed: true };
     }
     case 'death_trigger': {
@@ -407,7 +433,7 @@ function nextStep(game: WerewolfGameSession): { dispatch?: WerewolfPendingTurn; 
     case 'day_speech': {
       if (!game.cursor.queue.length && game.cursor.index === 0) {
         game.dayState = { votes: {}, runoffVotes: {} };
-        game.cursor.queue = alive();
+        game.cursor.queue = orderedDaySpeechSeats(game);
       }
       if (game.cursor.index < game.cursor.queue.length) return prepare({ seat: game.cursor.queue[game.cursor.index], kind: 'speech', expectedActions: [], allowedTargets: [] });
       enterPhase(game, 'day_vote', alive());
@@ -502,7 +528,7 @@ function nextStep(game: WerewolfGameSession): { dispatch?: WerewolfPendingTurn; 
       if (returnPhase === 'night_start') {
         game.day += 1;
         enterPhase(game, 'night_start');
-      } else enterPhase(game, 'day_speech', alive());
+      } else enterPhase(game, 'day_speech', orderedDaySpeechSeats(game));
       return { changed: true };
     }
     case 'ended':

@@ -13,10 +13,14 @@ function findInput(): HTMLElement {
 
 function setGeminiText(input: HTMLElement, text: string): void {
   input.focus();
-  input.innerHTML = '';
-  const paragraph = document.createElement('p');
-  paragraph.textContent = text;
-  input.append(paragraph);
+  const lines = text.split('\n');
+  const paragraphs = lines.map((line) => {
+    const paragraph = document.createElement('p');
+    if (line) paragraph.textContent = line;
+    else paragraph.append(document.createElement('br'));
+    return paragraph;
+  });
+  input.replaceChildren(...paragraphs);
   input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
 }
@@ -116,8 +120,9 @@ async function resumeMonitor(operationId: string): Promise<void> {
 }
 
 async function tryFinalize(operationId: string): Promise<boolean> {
-  if (activeOperationId !== operationId
+  if ((activeOperationId && activeOperationId !== operationId)
       || !await responseMatchesBaseline(operationId, PROVIDER, responseElements().length)) return false;
+  activeOperationId = operationId;
   return recoverStableProviderReply({
     operationId,
     provider: PROVIDER,

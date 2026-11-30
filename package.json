@@ -1,14 +1,16 @@
 {
   "name": "multi-ai-roundtable",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
     "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && npm run test:werewolf && npm run test:clocktower && npm run test:features",
     "test:werewolf": "node scripts/test-werewolf.mjs",
-    "test:clocktower": "node scripts/test-clocktower.mjs"
+    "test:clocktower": "node scripts/test-clocktower.mjs",
+    "test:features": "node scripts/test-new-features.mjs"
   },
   "dependencies": {
     "dompurify": "^3.2.6",

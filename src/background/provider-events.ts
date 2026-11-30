@@ -1,6 +1,6 @@
 import type { PersistedState, ProviderEvent, ProviderId } from '../shared/types';
 
-export type PendingOwner = 'conversation' | 'werewolf' | 'clocktower';
+export type PendingOwner = 'conversation' | 'werewolf' | 'clocktower' | 'undercover' | 'soup';
 export const TERMINAL_RECEIPT_PREFIX = 'multiAiRoundtableTerminalReceipt:';
 
 export function isTerminalProviderEvent(event: ProviderEvent): boolean {
@@ -32,6 +32,14 @@ export function pendingOwner(state: PersistedState, event: ProviderEvent): Pendi
   for (const game of state.clocktowerGames) {
     const op = game.pendingTurn;
     if (op?.operationId === operationId && matchesBinding(event, op.provider, game.bindings[op.playerId]?.tabId)) return 'clocktower';
+  }
+  for (const game of state.undercoverGames ?? []) {
+    const op = game.pendingTurn;
+    if (op?.operationId === operationId && matchesBinding(event, op.provider, game.bindings[op.playerId]?.tabId)) return 'undercover';
+  }
+  for (const game of state.soupGames ?? []) {
+    const op = game.pendingTurn;
+    if (op?.operationId === operationId && matchesBinding(event, op.provider, game.bindings[op.playerId]?.tabId)) return 'soup';
   }
   return undefined;
 }

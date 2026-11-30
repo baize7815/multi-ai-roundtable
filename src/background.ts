@@ -9,9 +9,11 @@ import { createPrivateGameTab, forgetPrivateGameTab, isPrivateGameTab, preparePr
 import { createWerewolfEngine } from './background/werewolf-engine';
 import type { WerewolfGameSession, WerewolfPendingTurn } from './game/werewolf/types';
 import { createClocktowerEngine } from './background/clocktower-engine';
+import type { ClocktowerGameSession, ClocktowerPendingTurn } from './game/clocktower/types';
+import { createUndercoverEngine } from './background/undercover-engine';
+import { createSoupEngine } from './background/soup-engine';
 import { acceptTerminalProviderEvent, isProviderReplyActivity, isTerminalProviderEvent, TERMINAL_RECEIPT_PREFIX } from './background/provider-events';
 import { gameReplyTiming, GAME_PREPARING_TIMEOUT_MS } from './background/game-reply-timing';
-import type { ClocktowerGameSession, ClocktowerPendingTurn } from './game/clocktower/types';
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(console.error);
 
@@ -35,10 +37,17 @@ const MANAGED_GROUPS_KEY = 'multiAiRoundtableManagedGroupsV1';
 const QA_UNGROUPED_TABS_KEY = 'multiAiRoundtableQaUngroupedTabsV1';
 const ISOLATION_MIGRATION_KEY = 'multiAiRoundtableIsolationMigrationV1';
 const PROVIDER_WATCHDOG_ALARM = 'multi-ai-provider-watchdog';
+const ORPHAN_OP_PREFIXES = [
+  'multiAiRoundtableTerminal:',
+  'multiAiRoundtableResponseBaseline:',
+  'multiAiRoundtableDoubao:',
+  'multiAiRoundtableKimi:',
+  'multiAiRoundtableWenxin:',
+  'multiAiRoundtableMinimax:'
+];
+
 const lastProviderActivity = new Map<string, number>();
 const sendingOperations = new Set<string>();
-// Focus pulses are expensive and briefly affect the user's Chrome focus.
-// Rate-limit across every game, not once per provider.
 let lastPrivateFocusPulseAt = 0;
 const PRIVATE_FOCUS_PULSE_COOLDOWN_MS = 25000;
 
@@ -57,33 +66,126 @@ let watchdogSyncRunning = false;
 let watchdogSyncAgain = false;
 let watchdogSyncTail: Promise<void> = Promise.resolve();
 
-function gamePendingTurns(game: WerewolfGameSession): WerewolfPendingTurn[] {
-  return [game.pendingTurn, ...(game.pendingParallelTurns ?? [])].filter((item): item is WerewolfPendingTurn => Boolean(item));
+interface GenericGamePendingRecord {
+  owner: 'werewolf' | 'clocktower' | 'undercover' | 'soup';
+  operationId: string;
+  provider: ProviderId;
+  playerId: string;
+  tabId?: number;
+  phase: 'preparing' | 'active';
+  startedAt: number;
+  responseStartedAt?: number;
+  responseLastActivityAt?: number;
+  submissionUnconfirmedAt?: number;
 }
 
-function gamePendingByOperation(game: WerewolfGameSession, operationId: string): WerewolfPendingTurn | undefined {
-  return gamePendingTurns(game).find((item) => item.operationId === operationId);
+function gamePendingTurns(game: WerewolfGameSession): WerewolfPendingTurn[] {
+  return [game.pendingTurn, ...(game.pendingParallelTurns ?? [])].filter((item): item is WerewolfPendingTurn => Boolean(item));
 }
 
 function clocktowerPendingTurns(game: ClocktowerGameSession): ClocktowerPendingTurn[] {
   return game.pendingTurn ? [game.pendingTurn] : [];
 }
 
-function clocktowerPendingByOperation(game: ClocktowerGameSession, operationId: string): ClocktowerPendingTurn | undefined {
-  return game.pendingTurn?.operationId === operationId ? game.pendingTurn : undefined;
+function allGamePendingRecords(state: PersistedState): GenericGamePendingRecord[] {
+  const list: GenericGamePendingRecord[] = [];
+  for (const game of state.werewolfGames) {
+    for (const op of gamePendingTurns(game)) {
+      list.push({
+        owner: 'werewolf',
+        operationId: op.operationId,
+        provider: op.provider,
+        playerId: op.playerId,
+        tabId: game.bindings[op.playerId]?.tabId,
+        phase: op.phase,
+        startedAt: op.startedAt,
+        responseStartedAt: op.responseStartedAt,
+        responseLastActivityAt: op.responseLastActivityAt,
+        submissionUnconfirmedAt: op.submissionUnconfirmedAt
+      });
+    }
+  }
+  for (const game of state.clocktowerGames) {
+    for (const op of clocktowerPendingTurns(game)) {
+      list.push({
+        owner: 'clocktower',
+        operationId: op.operationId,
+        provider: op.provider,
+        playerId: op.playerId,
+        tabId: game.bindings[op.playerId]?.tabId,
+        phase: op.phase,
+        startedAt: op.startedAt,
+        responseStartedAt: op.responseStartedAt,
+        responseLastActivityAt: op.responseLastActivityAt,
+        submissionUnconfirmedAt: op.submissionUnconfirmedAt
+      });
+    }
+  }
+  for (const game of state.undercoverGames ?? []) {
+    const op = game.pendingTurn;
+    if (op) {
+      list.push({
+        owner: 'undercover',
+        operationId: op.operationId,
+        provider: op.provider,
+        playerId: op.playerId,
+        tabId: game.bindings[op.playerId]?.tabId,
+        phase: op.phase,
+        startedAt: op.startedAt,
+        responseStartedAt: op.responseStartedAt,
+        responseLastActivityAt: op.responseLastActivityAt,
+        submissionUnconfirmedAt: op.submissionUnconfirmedAt
+      });
+    }
+  }
+  for (const game of state.soupGames ?? []) {
+    const op = game.pendingTurn;
+    if (op) {
+      list.push({
+        owner: 'soup',
+        operationId: op.operationId,
+        provider: op.provider,
+        playerId: op.playerId,
+        tabId: game.bindings[op.playerId]?.tabId,
+        phase: op.phase,
+        startedAt: op.startedAt,
+        responseStartedAt: op.responseStartedAt,
+        responseLastActivityAt: op.responseLastActivityAt,
+        submissionUnconfirmedAt: op.submissionUnconfirmedAt
+      });
+    }
+  }
+  return list;
+}
+
+function allPrivateGameBindings(state: PersistedState) {
+  return [
+    ...state.werewolfGames.flatMap((g) => Object.values(g.bindings)),
+    ...state.clocktowerGames.flatMap((g) => Object.values(g.bindings)),
+    ...(state.undercoverGames ?? []).flatMap((g) => Object.values(g.bindings)),
+    ...(state.soupGames ?? []).flatMap((g) => Object.values(g.bindings))
+  ];
+}
+
+function assertExtensionUiSender(sender: chrome.runtime.MessageSender): void {
+  if (sender.id && sender.id !== chrome.runtime.id) {
+    throw new Error('拒绝来自未知扩展的控制指令');
+  }
+  const url = sender.url ?? sender.tab?.url;
+  if (url && !url.startsWith(chrome.runtime.getURL('sidepanel/'))) {
+    throw new Error('只有扩展控制台页面可以执行此操作');
+  }
 }
 
 function queuePageFramePump(tabId: number, action: 'start' | 'stop'): Promise<void> {
   const task = (framePumpQueues.get(tabId) ?? Promise.resolve()).catch(() => undefined).then(async () => {
     if (action === 'stop') {
-      // A new turn may have started after the watchdog took its snapshot.
       const state = await loadState();
       const provider = framePumpTabs.get(tabId);
       const enabled = state.settings.replyAcceleration !== false || provider === 'doubao' || provider === 'minimax' || await isGameBoundTab(tabId);
       const conversationNeeds = enabled && state.conversations.some((session) => Object.values(session.pendingOperations ?? {}).some((operation) => (operation.provider === provider && operation.phase === 'preparing') || session.bindings[operation.provider]?.tabId === tabId));
-      const gameNeeds = enabled && state.werewolfGames.some((game) => gamePendingTurns(game).some((operation) => (operation.provider === provider && operation.phase === 'preparing') || game.bindings[operation.playerId]?.tabId === tabId));
-      const clocktowerNeeds = enabled && state.clocktowerGames.some((game) => clocktowerPendingTurns(game).some((operation) => (operation.provider === provider && operation.phase === 'preparing') || game.bindings[operation.playerId]?.tabId === tabId));
-      if (conversationNeeds || gameNeeds || clocktowerNeeds) return;
+      const gameNeeds = enabled && allGamePendingRecords(state).some((op) => (op.provider === provider && op.phase === 'preparing') || op.tabId === tabId);
+      if (conversationNeeds || gameNeeds) return;
       framePumpTabs.delete(tabId);
     }
     await updatePageFramePump(tabId, action);
@@ -96,20 +198,20 @@ function queuePageFramePump(tabId: number, action: 'start' | 'stop'): Promise<vo
 async function startPageFramePump(tabId: number, provider: ProviderId): Promise<void> {
   if (!replyAccelerationEnabled && provider !== 'doubao' && provider !== 'minimax' && !await isGameBoundTab(tabId)) return;
   framePumpTabs.set(tabId, provider);
-  // Acceleration is optional. Injection failure must not stop the original
-  // readiness check or the content script's native response monitor.
   await queuePageFramePump(tabId, 'start').catch(() => undefined);
 }
 
 type BackgroundCommand =
   | { id: string; type: 'qa'; sessionId: string; providers: ProviderId[]; payload: ComposerPayload; createdAt: number }
   | { id: string; type: 'sequential'; sessionId: string; providers: ProviderId[]; payload: ComposerPayload; targetRounds: number; createdAt: number }
-  | { id: string; type: 'summary'; sessionId: string; provider: ProviderId; createdAt: number };
+  | { id: string; type: 'summary'; sessionId: string; provider: ProviderId; createdAt: number }
+  | { id: string; type: 'blind_review'; sessionId: string; provider: ProviderId; createdAt: number };
 
 type BackgroundCommandInput =
   | { type: 'qa'; sessionId: string; providers: ProviderId[]; payload: ComposerPayload }
   | { type: 'sequential'; sessionId: string; providers: ProviderId[]; payload: ComposerPayload; targetRounds: number }
-  | { type: 'summary'; sessionId: string; provider: ProviderId };
+  | { type: 'summary'; sessionId: string; provider: ProviderId }
+  | { type: 'blind_review'; sessionId: string; provider: ProviderId };
 
 let commandQueueTail: Promise<unknown> = Promise.resolve();
 let workerKeepAliveCount = 0;
@@ -166,6 +268,8 @@ async function processQueuedCommand(commandId: string): Promise<void> {
       });
     } else if (command.type === 'summary') {
       await orchestrator.summarizeSession(command.sessionId, command.provider);
+    } else if (command.type === 'blind_review') {
+      await orchestrator.blindReviewSession(command.sessionId, command.provider);
     } else {
       await orchestrator.startSequential({
         sessionId: command.sessionId,
@@ -284,11 +388,24 @@ async function isManagedTab(tabId: number, provider?: ProviderId): Promise<boole
   const owner = tabs[String(tabId)];
   if (owner) return !provider || owner === provider;
   if (await isPrivateGameTab(tabId, provider)) return true;
-  // Upgrade game bindings from the old session-only registry without opening
-  // a duplicate conversation. Require the persisted URL and old placement.
+
   const state = await loadState();
-  const binding = [...state.werewolfGames, ...state.clocktowerGames]
-    .flatMap((game) => Object.values(game.bindings))
+  // Recover ordinary conversation tab bindings after extension reload or browser restart.
+  const convMatch = state.conversations.find((session) =>
+    Object.values(session.bindings).some((item) => item?.tabId === tabId && (!provider || item.provider === provider))
+  );
+  if (convMatch) {
+    const matchedBinding = Object.values(convMatch.bindings).find((item) => item?.tabId === tabId && (!provider || item.provider === provider));
+    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+    if (matchedBinding && tab?.url && providerById[matchedBinding.provider]?.urlPatterns?.some((pattern) => matchPattern(tab.url!, pattern))) {
+      await markManagedTab(tabId, matchedBinding.provider);
+      await markQaUngroupedTab(tabId, convMatch.mode === 'qa');
+      return true;
+    }
+  }
+
+  // Upgrade game bindings from persisted state without opening duplicate conversations.
+  const binding = allPrivateGameBindings(state)
     .find((item) => item.tabId === tabId && (!provider || item.provider === provider));
   if (!binding?.conversationUrl) return false;
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
@@ -303,7 +420,7 @@ async function isManagedTab(tabId: number, provider?: ProviderId): Promise<boole
 async function isGameBoundTab(tabId: number): Promise<boolean> {
   if (await isPrivateGameTab(tabId)) return true;
   const state = await loadState();
-  return [...state.werewolfGames, ...state.clocktowerGames].some((game) => Object.values(game.bindings).some((binding) => binding.tabId === tabId));
+  return allPrivateGameBindings(state).some((binding) => binding.tabId === tabId);
 }
 
 async function managedGroups(): Promise<ManagedGroups> {
@@ -370,7 +487,6 @@ async function placeConversationTab(tabId: number, mode: ConversationMode): Prom
     await addToAiDialogueGroup(tabId);
     return;
   }
-  // Ungroup previously managed AI Chat tabs created by older releases.
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   if (!tab) return;
   if (tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) await chrome.tabs.ungroup(tabId).catch(() => undefined);
@@ -405,8 +521,6 @@ async function createManagedProviderTab(provider: ProviderId, url: string, allow
     await markManagedTab(created.id, provider);
     return created;
   }
-  // Chrome cannot create a tab directly inside a group. Claim and group an inert tab first,
-  // then navigate it so Provider pages never briefly appear as ungrouped user tabs.
   const created = await chrome.tabs.create({ url: 'about:blank', active: false });
   if (!created.id) throw new Error('Provider 标签页无效');
   await markManagedTab(created.id, provider);
@@ -527,14 +641,11 @@ async function temporarilyWakeProviderTab(tabId: number): Promise<() => Promise<
     }
   }
   await chrome.tabs.update(tabId, { active: true, autoDiscardable: false });
-  // Some webpage submitters wait for actual window focus, even when their tab
-  // is selected. Selecting the tab alone leaves them stuck in "Submitting".
   if (target.windowId !== undefined && focusedWindow?.id !== target.windowId) {
     await chrome.windows.update(target.windowId, { focused: true });
   }
   return async () => {
     const currentActive = (await chrome.tabs.query({ active: true, windowId: target.windowId }))[0];
-    // Do not undo a tab switch made by the user while the provider was waking.
     if (currentActive?.id === tabId && originalActive?.id && originalActive.id !== tabId) {
       await chrome.tabs.update(originalActive.id, { active: true }).catch(() => undefined);
     }
@@ -552,25 +663,15 @@ async function wakeOperation(operationId: string, requestedTabId?: number, onRea
     const state = await loadState();
     const session = state.conversations.find((item) => item.pendingOperations?.[operationId]);
     const operation = session?.pendingOperations?.[operationId];
-    const game = state.werewolfGames.find((item) => Boolean(gamePendingByOperation(item, operationId)));
-    const gameOperation = game ? gamePendingByOperation(game, operationId) : undefined;
-    const clockGame = state.clocktowerGames.find((item) => Boolean(clocktowerPendingByOperation(item, operationId)));
-    const clockOperation = clockGame ? clocktowerPendingByOperation(clockGame, operationId) : undefined;
-    const provider = operation?.provider ?? gameOperation?.provider ?? clockOperation?.provider;
-    const tabId = operation
-      ? session?.bindings[operation.provider]?.tabId
-      : gameOperation ? game?.bindings[gameOperation.playerId]?.tabId
-        : clockOperation ? clockGame?.bindings[clockOperation.playerId]?.tabId : undefined;
-    if (!provider || !tabId || (requestedTabId !== undefined && requestedTabId !== tabId) || !(await isManagedTab(tabId, provider))) throw new Error('本次 AI 操作已结束或标签绑定失效');
-    if (gameOperation || clockOperation) {
-      // Wake only the private game window's active tab, never the user's normal
-      // window. A bare successful ACK was previously a no-op, leaving hidden
-      // page submissions stalled indefinitely.
+    const gameOp = allGamePendingRecords(state).find((item) => item.operationId === operationId);
+    const provider = operation?.provider ?? gameOp?.provider;
+    const tabId = operation ? session?.bindings[operation.provider]?.tabId : gameOp?.tabId;
+    if (!provider || !tabId || (requestedTabId !== undefined && requestedTabId !== tabId) || !(await isManagedTab(tabId, provider))) {
+      throw new Error('本次 AI 操作已结束或标签绑定失效');
+    }
+    if (gameOp) {
       await preparePrivateGamePage(tabId, provider, true);
       await startPageFramePump(tabId, provider);
-      // Chrome can throttle replies when the dedicated window never actually
-      // received OS focus. The window sits at the screen edge, and focus is
-      // restored immediately after this brief real-browser wakeup.
       lastPrivateFocusPulseAt = Date.now();
       await pulsePrivateGamePage(tabId, provider).catch(() => undefined);
       onReady?.();
@@ -623,13 +724,12 @@ async function syncProviderWatchdogNow(): Promise<void> {
   const state = await loadState();
   const accelerationChanged = lastReplyAccelerationMode !== state.settings.replyAccelerationMode;
   lastReplyAccelerationMode = state.settings.replyAccelerationMode;
-  // DOM/frame pumping is independent of the foreground selection strategy.
   replyAccelerationEnabled = true;
+  const gameRecords = allGamePendingRecords(state);
   if (accelerationChanged) {
     const boundTabs = new Set([
       ...state.conversations.flatMap((session) => Object.values(session.pendingOperations ?? {}).map((operation) => session.bindings[operation.provider]?.tabId)),
-      ...state.werewolfGames.flatMap((game) => gamePendingTurns(game).map((operation) => game.bindings[operation.playerId]?.tabId)),
-      ...state.clocktowerGames.flatMap((game) => clocktowerPendingTurns(game).map((operation) => game.bindings[operation.playerId]?.tabId))
+      ...gameRecords.map((op) => op.tabId)
     ]);
     await Promise.allSettled([...boundTabs].filter((id): id is number => typeof id === 'number').map(async (tabId) =>
       chrome.tabs.sendMessage(tabId, { type: 'PROVIDER_CONFIG', replyAcceleration: replyAccelerationEnabled,
@@ -637,32 +737,28 @@ async function syncProviderWatchdogNow(): Promise<void> {
     ));
   }
   await foregroundReplies.sync(state).catch(() => undefined);
-  const activeGameTabs = new Set([
-    ...state.werewolfGames.flatMap((game) => gamePendingTurns(game)
-      .map((operation) => game.bindings[operation.playerId]?.tabId)),
-    ...state.clocktowerGames.flatMap((game) => clocktowerPendingTurns(game)
-      .map((operation) => game.bindings[operation.playerId]?.tabId))
-  ].filter((tabId): tabId is number => typeof tabId === 'number'));
+  const activeGameTabs = new Set(gameRecords.map((op) => op.tabId).filter((tabId): tabId is number => typeof tabId === 'number'));
   await releaseInactivePrivateGamePages(activeGameTabs);
   for (const [tabId, provider] of framePumpTabs) {
     const conversationNeeded = state.conversations.some((session) => Object.values(session.pendingOperations ?? {}).some((operation) => operation.provider === provider && (operation.phase === 'preparing' || session.bindings[provider]?.tabId === tabId)));
-    const gameNeeded = state.werewolfGames.some((game) => gamePendingTurns(game).some((operation) => operation.provider === provider && (operation.phase === 'preparing' || game.bindings[operation.playerId]?.tabId === tabId)));
-    const clocktowerNeeded = state.clocktowerGames.some((game) => clocktowerPendingTurns(game).some((operation) => operation.provider === provider && (operation.phase === 'preparing' || game.bindings[operation.playerId]?.tabId === tabId)));
-    const needed = (replyAccelerationEnabled || provider === 'doubao' || provider === 'minimax' || await isGameBoundTab(tabId)) && (conversationNeeded || gameNeeded || clocktowerNeeded);
+    const gameNeeded = gameRecords.some((op) => op.provider === provider && (op.phase === 'preparing' || op.tabId === tabId));
+    const needed = (replyAccelerationEnabled || provider === 'doubao' || provider === 'minimax' || await isGameBoundTab(tabId)) && (conversationNeeded || gameNeeded);
     if (!needed) {
       await queuePageFramePump(tabId, 'stop').catch(() => undefined);
     }
   }
   const hasConversationWork = state.conversations.some((session) => Object.keys(session.pendingOperations ?? {}).length || session.execution?.status === 'running');
-  const hasGameWork = state.werewolfGames.some((game) => gamePendingTurns(game).length > 0 || game.status === 'running')
-    || state.clocktowerGames.some((game) => clocktowerPendingTurns(game).length > 0 || game.status === 'running');
+  const hasGameWork = gameRecords.length > 0
+    || state.werewolfGames.some((g) => g.status === 'running')
+    || state.clocktowerGames.some((g) => g.status === 'running')
+    || (state.undercoverGames ?? []).some((g) => g.status === 'running')
+    || (state.soupGames ?? []).some((g) => g.status === 'running');
   const hasWork = hasConversationWork || hasGameWork;
-  const needsFrameTimer = hasConversationWork || hasGameWork;
-  if (needsFrameTimer && replyAccelerationTimer === undefined) {
+  if (hasWork && replyAccelerationTimer === undefined) {
     retainWorker();
     replyAccelerationTimer = self.setInterval(() => { void acceleratePendingReplies().catch(console.error); }, 2000) as unknown as number;
     void acceleratePendingReplies().catch(console.error);
-  } else if (!needsFrameTimer && replyAccelerationTimer !== undefined) {
+  } else if (!hasWork && replyAccelerationTimer !== undefined) {
     self.clearInterval(replyAccelerationTimer);
     replyAccelerationTimer = undefined;
     releaseWorker();
@@ -675,9 +771,6 @@ async function syncProviderWatchdogNow(): Promise<void> {
   }
 }
 
-// Before a watchdog pauses a private game, allow the content script to
-// recover a fully rendered reply from the original operation's baseline.
-// Never re-send the prompt or reuse a previous operation's rendered answer.
 async function gameTerminalRecovering(operationId: string, provider: ProviderId, tabId?: number): Promise<boolean> {
   if (tabId) {
     try {
@@ -689,29 +782,30 @@ async function gameTerminalRecovering(operationId: string, provider: ProviderId,
   }
   await replayPendingTerminalEvents();
   const latest = await loadState();
-  const stillPending = latest.werewolfGames.some((game) => gamePendingTurns(game).some((turn) => turn.operationId === operationId))
-    || latest.clocktowerGames.some((game) => clocktowerPendingTurns(game).some((turn) => turn.operationId === operationId));
+  const stillPending = allGamePendingRecords(latest).some((turn) => turn.operationId === operationId);
   if (!stillPending) return true;
   const key = `multiAiRoundtableTerminal:${operationId}`;
   const journal = (await chrome.storage.local.get(key))[key] as ProviderEvent | undefined;
-  // Preserve an undelivered journal and retry its real owner, never report
-  // receipt merely because a record was found on disk.
   if (journal?.operationId !== operationId || journal.provider !== provider) return false;
   return routeProviderEvent({ ...journal, tabId }).catch(() => false);
 }
 
 async function pulseStalledPrivateReply(operationId: string, tabId: number, provider: ProviderId, lastActivityAt: number): Promise<void> {
   if (Date.now() - lastActivityAt < 12000 || Date.now() - lastPrivateFocusPulseAt < PRIVATE_FOCUS_PULSE_COOLDOWN_MS) return;
-  // Respect the current operation's tab binding and avoid waking unrelated
-  // pages when a game was already interrupted or replaced.
   const state = await loadState();
-  const bound = state.werewolfGames.some((game) => gamePendingTurns(game).some((turn) =>
-    turn.operationId === operationId && turn.provider === provider && game.bindings[turn.playerId]?.tabId === tabId))
-    || state.clocktowerGames.some((game) => clocktowerPendingTurns(game).some((turn) =>
-      turn.operationId === operationId && turn.provider === provider && game.bindings[turn.playerId]?.tabId === tabId));
+  const bound = allGamePendingRecords(state).some((turn) =>
+    turn.operationId === operationId && turn.provider === provider && turn.tabId === tabId
+  );
   if (!bound) return;
   lastPrivateFocusPulseAt = Date.now();
   await pulsePrivateGamePage(tabId, provider).catch(() => undefined);
+}
+
+async function dispatchGameError(owner: GenericGamePendingRecord['owner'], event: ProviderEvent): Promise<void> {
+  if (owner === 'werewolf') await werewolfEngine.handleProviderEvent(event);
+  else if (owner === 'clocktower') await clocktowerEngine.handleProviderEvent(event);
+  else if (owner === 'undercover') await undercoverEngine.handleProviderEvent(event);
+  else if (owner === 'soup') await soupEngine.handleProviderEvent(event);
 }
 
 async function checkPendingProviders(): Promise<void> {
@@ -721,10 +815,10 @@ async function checkPendingProviders(): Promise<void> {
   try {
     await replayPendingTerminalEvents();
     await orchestrator.recover();
-    // Idle cursors can be resumed after a worker interruption; a live
-    // preparing send is never redispatched by a periodic check.
     await werewolfEngine.recover(false);
     await clocktowerEngine.recover(false);
+    await undercoverEngine.recover(false);
+    await soupEngine.recover(false);
     const state = await loadState();
     for (const session of state.conversations) {
       for (const operation of Object.values(session.pendingOperations ?? {})) {
@@ -736,110 +830,62 @@ async function checkPendingProviders(): Promise<void> {
           const response = await sendProviderMessage(tabId, operation.provider, { type: 'PROVIDER_CHECK', operationId: operation.operationId }, 5000) as { success?: boolean; phase?: string; resumed?: boolean } | undefined;
           if (response?.success !== true) throw new Error('监听未恢复');
           if (response.phase === 'terminal') continue;
-          // Resuming a monitor does not prove the webpage produced any text.
           const lastActivity = lastProviderActivity.get(operation.operationId) ?? operation.startedAt;
           if (Date.now() - lastActivity >= 25000) await wakeOperation(operation.operationId);
         } catch {
-          // A missing/reloaded content script is recovered using its persisted
-          // operation record, never by blindly submitting the prompt again.
           await resumePendingOperationsForTab(tabId).catch(() => undefined);
         }
       }
     }
-    for (const game of state.werewolfGames) {
-      for (const operation of gamePendingTurns(game)) {
-        const tabId = game.bindings[operation.playerId]?.tabId;
-        if (operation.phase === 'preparing') {
-          if (!sendingOperations.has(operation.operationId) && Date.now() - operation.startedAt >= GAME_PREPARING_TIMEOUT_MS
-              && !await gameTerminalRecovering(operation.operationId, operation.provider, tabId)) {
-            await werewolfEngine.handleProviderEvent({
-              type: 'PROVIDER_ERROR', provider: operation.provider, operationId: operation.operationId,
-              error: '准备发送阶段超过 180 秒，尚未确认提交，已安全暂停本局；不会自动重复发送。'
-            });
-          }
-          continue;
-        }
-        if (!tabId) continue;
-        try {
-          if (!await isManagedTab(tabId, operation.provider)) {
-            await werewolfEngine.handleProviderEvent({ type: 'PROVIDER_ERROR', provider: operation.provider, operationId: operation.operationId, error: '游戏网页绑定失效，已暂停本局，避免操作无关网页或重复发送。' });
-            continue;
-          }
-          await preparePrivateGamePage(tabId, operation.provider, false);
-          await startPageFramePump(tabId, operation.provider);
-          if (sendingOperations.has(operation.operationId)) continue;
-          const lastActivity = gameReplyTiming(operation, lastProviderActivity.get(operation.operationId)).lastActivityAt;
-          const probeFinal = Date.now() - lastActivity >= 12000;
-          if (probeFinal) await pulseStalledPrivateReply(operation.operationId, tabId, operation.provider, lastActivity);
-          const response = await sendProviderMessage(tabId, operation.provider,
-            { type: 'PROVIDER_CHECK', operationId: operation.operationId, tryFinalize: probeFinal },
-            probeFinal ? 10000 : 5000) as { success?: boolean; phase?: string; resumed?: boolean } | undefined;
-          if (response?.success !== true) throw new Error('监听未恢复');
-          if (response.phase === 'terminal') continue;
-          // A restored observer is not a reply and cannot extend this timeout.
-        } catch {
-          await resumePendingOperationsForTab(tabId).catch(() => undefined);
-        }
-        const timing = gameReplyTiming(operation, lastProviderActivity.get(operation.operationId));
-        if (timing.timedOut
+    for (const operation of allGamePendingRecords(state)) {
+      const tabId = operation.tabId;
+      if (operation.phase === 'preparing') {
+        if (!sendingOperations.has(operation.operationId) && Date.now() - operation.startedAt >= GAME_PREPARING_TIMEOUT_MS
             && !await gameTerminalRecovering(operation.operationId, operation.provider, tabId)) {
-          await werewolfEngine.handleProviderEvent({
+          await dispatchGameError(operation.owner, {
             type: 'PROVIDER_ERROR',
             provider: operation.provider,
             operationId: operation.operationId,
-            error: timing.unconfirmedWithoutReply
-              ? '网页发送未确认且 180 秒内无回复，未重复发送；已暂停本局。'
-              : '后台 AI 页面长时间无响应，已暂停本局。为避免泄露身份，狼人杀不会自动切换到对应网页。'
+            error: '准备发送阶段超过 180 秒，尚未确认提交，已安全暂停本局；不会自动重复发送。'
           });
         }
+        continue;
       }
-    }
-    for (const game of state.clocktowerGames) {
-      for (const operation of clocktowerPendingTurns(game)) {
-        const tabId = game.bindings[operation.playerId]?.tabId;
-        if (operation.phase === 'preparing') {
-          if (!sendingOperations.has(operation.operationId) && Date.now() - operation.startedAt >= GAME_PREPARING_TIMEOUT_MS
-              && !await gameTerminalRecovering(operation.operationId, operation.provider, tabId)) {
-            await clocktowerEngine.handleProviderEvent({
-              type: 'PROVIDER_ERROR', provider: operation.provider, operationId: operation.operationId,
-              error: '准备发送阶段超过 180 秒，尚未确认提交，已安全暂停本局；不会自动重复发送。'
-            });
-          }
-          continue;
-        }
-        if (!tabId) continue;
-        try {
-          if (!await isManagedTab(tabId, operation.provider)) {
-            await clocktowerEngine.handleProviderEvent({ type: 'PROVIDER_ERROR', provider: operation.provider, operationId: operation.operationId, error: '游戏网页绑定失效，已暂停本局，避免操作无关网页或重复发送。' });
-            continue;
-          }
-          await preparePrivateGamePage(tabId, operation.provider, false);
-          await startPageFramePump(tabId, operation.provider);
-          if (sendingOperations.has(operation.operationId)) continue;
-          const lastActivity = gameReplyTiming(operation, lastProviderActivity.get(operation.operationId)).lastActivityAt;
-          const probeFinal = Date.now() - lastActivity >= 12000;
-          if (probeFinal) await pulseStalledPrivateReply(operation.operationId, tabId, operation.provider, lastActivity);
-          const response = await sendProviderMessage(tabId, operation.provider,
-            { type: 'PROVIDER_CHECK', operationId: operation.operationId, tryFinalize: probeFinal },
-            probeFinal ? 10000 : 5000) as { success?: boolean; phase?: string; resumed?: boolean } | undefined;
-          if (response?.success !== true) throw new Error('监听未恢复');
-          if (response.phase === 'terminal') continue;
-          // A restored observer is not a reply and cannot extend this timeout.
-        } catch {
-          await resumePendingOperationsForTab(tabId).catch(() => undefined);
-        }
-        const timing = gameReplyTiming(operation, lastProviderActivity.get(operation.operationId));
-        if (timing.timedOut
-            && !await gameTerminalRecovering(operation.operationId, operation.provider, tabId)) {
-          await clocktowerEngine.handleProviderEvent({
+      if (!tabId) continue;
+      try {
+        if (!await isManagedTab(tabId, operation.provider)) {
+          await dispatchGameError(operation.owner, {
             type: 'PROVIDER_ERROR',
             provider: operation.provider,
             operationId: operation.operationId,
-            error: timing.unconfirmedWithoutReply
-              ? '网页发送未确认且 180 秒内无回复，未重复发送；已暂停本局。'
-              : '后台 AI 页面长时间无响应，已暂停本局。为避免泄露私密信息，迷雾议会不会自动切换到对应网页。'
+            error: '游戏网页绑定失效，已暂停本局，避免操作无关网页或重复发送。'
           });
+          continue;
         }
+        await preparePrivateGamePage(tabId, operation.provider, false);
+        await startPageFramePump(tabId, operation.provider);
+        if (sendingOperations.has(operation.operationId)) continue;
+        const lastActivity = gameReplyTiming(operation, lastProviderActivity.get(operation.operationId)).lastActivityAt;
+        const probeFinal = Date.now() - lastActivity >= 12000;
+        if (probeFinal) await pulseStalledPrivateReply(operation.operationId, tabId, operation.provider, lastActivity);
+        const response = await sendProviderMessage(tabId, operation.provider,
+          { type: 'PROVIDER_CHECK', operationId: operation.operationId, tryFinalize: probeFinal },
+          probeFinal ? 10000 : 5000) as { success?: boolean; phase?: string; resumed?: boolean } | undefined;
+        if (response?.success !== true) throw new Error('监听未恢复');
+        if (response.phase === 'terminal') continue;
+      } catch {
+        await resumePendingOperationsForTab(tabId).catch(() => undefined);
+      }
+      const timing = gameReplyTiming(operation, lastProviderActivity.get(operation.operationId));
+      if (timing.timedOut && !await gameTerminalRecovering(operation.operationId, operation.provider, tabId)) {
+        await dispatchGameError(operation.owner, {
+          type: 'PROVIDER_ERROR',
+          provider: operation.provider,
+          operationId: operation.operationId,
+          error: timing.unconfirmedWithoutReply
+            ? '网页发送未确认且 180 秒内无回复，未重复发送；已暂停本局。'
+            : '后台 AI 页面长时间无响应，已暂停本局。为避免泄露私密信息，游戏不会自动切换到对应网页。'
+        });
       }
     }
     await syncProviderWatchdog();
@@ -849,9 +895,14 @@ async function checkPendingProviders(): Promise<void> {
 async function waitForProviderReady(tabId: number, provider: ProviderId, timeoutMs = 30000, initialiseVisible = false, allowForegroundWake = true): Promise<void> {
   const privatePage = !allowForegroundWake;
   if (privatePage) await preparePrivateGamePage(tabId, provider, true);
-  // The operation scheduler owns foreground selection when acceleration is on.
-  // Temporary initialisation wakes must not race it or restore another tab.
-  allowForegroundWake = allowForegroundWake && !replyAccelerationEnabled;
+  // Only permit temporary foreground initialization wakes when the user opted
+  // into 'smart_wake' (background_pump never steals focus; foreground_rotate
+  // manages foreground tabs through its own lease scheduler).
+  if (allowForegroundWake) {
+    const state = await loadState();
+    const mode = state.settings.replyAccelerationMode ?? 'background_pump';
+    allowForegroundWake = mode === 'smart_wake';
+  }
   await startPageFramePump(tabId, provider).catch(() => undefined);
   const deadline = Date.now() + timeoutMs;
   let privateReadySince = 0;
@@ -862,9 +913,6 @@ async function waitForProviderReady(tabId: number, provider: ProviderId, timeout
     if (initialiseVisible && allowForegroundWake) {
       restoreWake = await temporarilyWakeProviderTab(tabId);
       await startPageFramePump(tabId, provider).catch(() => undefined);
-      // A usable input can precede account/session initialisation. Initialise
-      // newly-created webpages before submitting, rather than waking only after
-      // an early click has left their own submitter in a loading state.
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }
     while (Date.now() < deadline) {
@@ -881,9 +929,6 @@ async function waitForProviderReady(tabId: number, provider: ProviderId, timeout
           throw new Error('正在更新 AI 网页控制脚本');
         }
         if (response?.success === true && tab.status === 'complete') {
-          // A newly rendered input may appear before its framework attaches
-          // click/keyboard handlers. Require two positive readiness probes
-          // spaced apart for a private game, not merely the first input.
           if (!privatePage || (privateReadySince && Date.now() - privateReadySince >= 1200)) {
             await startPageFramePump(tabId, provider).catch(() => undefined);
             return;
@@ -972,11 +1017,7 @@ const orchestrator = createBackgroundOrchestrator({
 const werewolfEngine = createWerewolfEngine({
   createFreshConversation: (provider, preferredTabId) => createFreshConversation(provider, preferredTabId, false),
   send: (provider, operationId, payload, tabId, conversationUrl) => sendProviderOperation(
-    provider,
-    operationId,
-    payload,
-    tabId,
-    conversationUrl,
+    provider, operationId, payload, tabId, conversationUrl,
     async (actualTabId, actualUrl) => { await werewolfEngine.attachBinding(operationId, provider, actualTabId, actualUrl); },
     false
   ),
@@ -987,12 +1028,30 @@ const werewolfEngine = createWerewolfEngine({
 const clocktowerEngine = createClocktowerEngine({
   createFreshConversation: (provider, preferredTabId) => createFreshConversation(provider, preferredTabId, false),
   send: (provider, operationId, payload, tabId, conversationUrl) => sendProviderOperation(
-    provider,
-    operationId,
-    payload,
-    tabId,
-    conversationUrl,
+    provider, operationId, payload, tabId, conversationUrl,
     async (actualTabId, actualUrl) => { await clocktowerEngine.attachBinding(operationId, provider, actualTabId, actualUrl); },
+    false
+  ),
+  cancel: cancelProvider,
+  closeTab: async (tabId) => { await chrome.tabs.remove(tabId).catch(() => undefined); }
+});
+
+const undercoverEngine = createUndercoverEngine({
+  createFreshConversation: (provider, preferredTabId) => createFreshConversation(provider, preferredTabId, false),
+  send: (provider, operationId, payload, tabId, conversationUrl) => sendProviderOperation(
+    provider, operationId, payload, tabId, conversationUrl,
+    async (actualTabId, actualUrl) => { await undercoverEngine.attachBinding(operationId, provider, actualTabId, actualUrl); },
+    false
+  ),
+  cancel: cancelProvider,
+  closeTab: async (tabId) => { await chrome.tabs.remove(tabId).catch(() => undefined); }
+});
+
+const soupEngine = createSoupEngine({
+  createFreshConversation: (provider, preferredTabId) => createFreshConversation(provider, preferredTabId, false),
+  send: (provider, operationId, payload, tabId, conversationUrl) => sendProviderOperation(
+    provider, operationId, payload, tabId, conversationUrl,
+    async (actualTabId, actualUrl) => { await soupEngine.attachBinding(operationId, provider, actualTabId, actualUrl); },
     false
   ),
   cancel: cancelProvider,
@@ -1008,12 +1067,17 @@ async function routeProviderEvent(event: ProviderEvent): Promise<boolean> {
       dispatch: async (owner, terminal) => {
         if (owner === 'werewolf') return werewolfEngine.handleProviderEvent(terminal);
         if (owner === 'clocktower') return clocktowerEngine.handleProviderEvent(terminal);
+        if (owner === 'undercover') return undercoverEngine.handleProviderEvent(terminal);
+        if (owner === 'soup') return soupEngine.handleProviderEvent(terminal);
         await orchestrator.handleProviderEvent(terminal);
         return true;
       }
     });
   }
-  const handled = await werewolfEngine.handleProviderEvent(event) || await clocktowerEngine.handleProviderEvent(event);
+  const handled = await werewolfEngine.handleProviderEvent(event)
+    || await clocktowerEngine.handleProviderEvent(event)
+    || await undercoverEngine.handleProviderEvent(event)
+    || await soupEngine.handleProviderEvent(event);
   if (!handled) {
     await orchestrator.handleProviderEvent(event);
     if (event.type === 'PROVIDER_RESPONSE_STARTED' && event.tabId) {
@@ -1023,21 +1087,15 @@ async function routeProviderEvent(event: ProviderEvent): Promise<boolean> {
   return true;
 }
 
-// Recover a final reply even if its content script's message channel closed or
-// the tab disappeared. Only records matching a currently pending operation are
-// consumed; no prompt is sent and no intermediate text is treated as final.
 async function replayPendingTerminalEvents(state?: PersistedState): Promise<void> {
   state ??= await loadState();
   const owners = [
     ...state.conversations.flatMap((session) => Object.values(session.pendingOperations ?? {}).map((operation) => ({
       operationId: operation.operationId, provider: operation.provider, tabId: session.bindings[operation.provider]?.tabId
     }))),
-    ...state.werewolfGames.flatMap((game) => gamePendingTurns(game).map((operation) => ({
-      operationId: operation.operationId, provider: operation.provider, tabId: game.bindings[operation.playerId]?.tabId
-    }))),
-    ...state.clocktowerGames.flatMap((game) => clocktowerPendingTurns(game).map((operation) => ({
-      operationId: operation.operationId, provider: operation.provider, tabId: game.bindings[operation.playerId]?.tabId
-    })))
+    ...allGamePendingRecords(state).map((op) => ({
+      operationId: op.operationId, provider: op.provider, tabId: op.tabId
+    }))
   ];
   if (!owners.length) return;
   const prefix = 'multiAiRoundtableTerminal:';
@@ -1053,14 +1111,39 @@ async function replayPendingTerminalEvents(state?: PersistedState): Promise<void
   }
 }
 
-async function cleanupOldTerminalReceipts(): Promise<void> {
-  const saved = await chrome.storage.local.get(null);
-  const expired = Object.entries(saved)
-    .filter(([key, value]) => key.startsWith(TERMINAL_RECEIPT_PREFIX)
-      && typeof (value as { completedAt?: number })?.completedAt === 'number'
-      && Date.now() - (value as { completedAt: number }).completedAt > 7 * 24 * 60 * 60 * 1000)
-    .map(([key]) => key);
-  if (expired.length) await chrome.storage.local.remove(expired);
+async function cleanupStorageArtifacts(): Promise<void> {
+  const store = chrome.storage.local as typeof chrome.storage.local & { getKeys?: () => Promise<string[]> };
+  if (typeof store.getKeys !== 'function') return;
+  const state = await loadState();
+  const activeOpIds = new Set<string>([
+    ...state.conversations.flatMap((s) => Object.keys(s.pendingOperations ?? {})),
+    ...allGamePendingRecords(state).map((op) => op.operationId)
+  ]);
+
+  const allKeys = await store.getKeys();
+  const orphanKeys = allKeys.filter((key) => {
+    const prefix = ORPHAN_OP_PREFIXES.find((p) => key.startsWith(p));
+    if (!prefix) return false;
+    const opId = key.slice(prefix.length);
+    return !activeOpIds.has(opId);
+  });
+  if (orphanKeys.length) {
+    for (let i = 0; i < orphanKeys.length; i += 50) {
+      await store.remove(orphanKeys.slice(i, i + 50)).catch(() => undefined);
+    }
+  }
+
+  const receiptKeys = allKeys.filter((key) => key.startsWith(TERMINAL_RECEIPT_PREFIX));
+  const expiredCutoff = 7 * 24 * 60 * 60 * 1000;
+  for (let i = 0; i < receiptKeys.length; i += 50) {
+    const slice = receiptKeys.slice(i, i + 50);
+    const saved = await store.get(slice);
+    const expired = slice.filter((key) => {
+      const val = saved[key] as { completedAt?: number } | undefined;
+      return typeof val?.completedAt === 'number' && Date.now() - val.completedAt > expiredCutoff;
+    });
+    if (expired.length) await store.remove(expired).catch(() => undefined);
+  }
 }
 
 async function acceleratePendingReplies(): Promise<void> {
@@ -1070,30 +1153,24 @@ async function acceleratePendingReplies(): Promise<void> {
     const state = await loadState();
     await replayPendingTerminalEvents(state);
     await foregroundReplies.sync(await loadState()).catch(() => undefined);
-    // Hidden pages can throttle their timers too. Pump game rendering from
-    // the worker without checking, resuming or submitting an AI operation.
-    const privateTargets = [
-      ...state.werewolfGames.flatMap((game) => gamePendingTurns(game).map((operation) => ({ operation, provider: operation.provider, tabId: game.bindings[operation.playerId]?.tabId }))),
-      ...state.clocktowerGames.flatMap((game) => clocktowerPendingTurns(game).map((operation) => ({ operation, provider: operation.provider, tabId: game.bindings[operation.playerId]?.tabId })))
-    ];
+    const privateTargets = allGamePendingRecords(state);
     await Promise.allSettled(privateTargets.map(async ({ tabId, provider }) => {
       if (!tabId || !await isManagedTab(tabId, provider)) return;
-      // Do not steal focus from a private provider tab whose send click is in flight.
       await preparePrivateGamePage(tabId, provider, false);
       await startPageFramePump(tabId, provider);
     }));
-    // The normal watchdog alarm is only every 30s. Try the bounded real-focus
-    // pulse sooner for a stalled private webpage, without sending any prompt.
-    const stalled = privateTargets.find(({ operation, tabId }) => tabId && operation.phase === 'active'
-      && !sendingOperations.has(operation.operationId)
-      && Date.now() - gameReplyTiming(operation, lastProviderActivity.get(operation.operationId)).lastActivityAt >= 12000);
-    if (stalled?.tabId) await pulseStalledPrivateReply(
-      stalled.operation.operationId, stalled.tabId, stalled.provider,
-      gameReplyTiming(stalled.operation, lastProviderActivity.get(stalled.operation.operationId)).lastActivityAt
+    const stalled = privateTargets.find((op) => op.tabId && op.phase === 'active'
+      && !sendingOperations.has(op.operationId)
+      && Date.now() - gameReplyTiming(op, lastProviderActivity.get(op.operationId)).lastActivityAt >= 12000);
+    if (stalled?.tabId) {
+      await pulseStalledPrivateReply(
+        stalled.operationId, stalled.tabId, stalled.provider,
+        gameReplyTiming(stalled, lastProviderActivity.get(stalled.operationId)).lastActivityAt
+      );
+    }
+    const targets = state.conversations.flatMap((session) =>
+      Object.values(session.pendingOperations ?? {}).map((operation) => ({ operation, tabId: session.bindings[operation.provider]?.tabId }))
     );
-    const targets = [
-      ...state.conversations.flatMap((session) => Object.values(session.pendingOperations ?? {}).map((operation) => ({ operation, tabId: session.bindings[operation.provider]?.tabId })))
-    ];
     await Promise.allSettled(targets.map(async ({ operation, tabId }) => {
       if (!tabId || operation.phase === 'preparing' || sendingOperations.has(operation.operationId) || !await isManagedTab(tabId, operation.provider)) return;
       await startPageFramePump(tabId, operation.provider).catch(() => undefined);
@@ -1132,39 +1209,17 @@ async function resumePendingOperationsForTab(tabId: number): Promise<void> {
         type: 'PROVIDER_RESUME_MONITOR',
         operationId: operation.operationId
       }, 15000);
-    } catch {
-      // Some providers keep their original content-script context across SPA navigation.
-    }
+    } catch { /* ignore */ }
   }
-  for (const game of state.werewolfGames) {
-    for (const operation of gamePendingTurns(game)) {
-      if (game.bindings[operation.playerId]?.tabId !== tabId) continue;
-      if (operation.phase === 'preparing' || sendingOperations.has(operation.operationId)) continue;
-      try {
-        await waitForProviderReady(tabId, operation.provider, 20000, false, false);
-        await sendProviderMessage(tabId, operation.provider, {
-          type: 'PROVIDER_RESUME_MONITOR',
-          operationId: operation.operationId
-        }, 15000);
-      } catch {
-        // The watchdog will retry without resubmitting the prompt.
-      }
-    }
-  }
-  for (const game of state.clocktowerGames) {
-    for (const operation of clocktowerPendingTurns(game)) {
-      if (game.bindings[operation.playerId]?.tabId !== tabId) continue;
-      if (sendingOperations.has(operation.operationId)) continue;
-      try {
-        await waitForProviderReady(tabId, operation.provider, 20000, false, false);
-        await sendProviderMessage(tabId, operation.provider, {
-          type: 'PROVIDER_RESUME_MONITOR',
-          operationId: operation.operationId
-        }, 15000);
-      } catch {
-        // The watchdog will retry without re-submitting a Clocktower prompt.
-      }
-    }
+  for (const operation of allGamePendingRecords(state)) {
+    if (operation.tabId !== tabId || operation.phase === 'preparing' || sendingOperations.has(operation.operationId)) continue;
+    try {
+      await waitForProviderReady(tabId, operation.provider, 20000, false, false);
+      await sendProviderMessage(tabId, operation.provider, {
+        type: 'PROVIDER_RESUME_MONITOR',
+        operationId: operation.operationId
+      }, 15000);
+    } catch { /* watchdog retries without resubmitting */ }
   }
 }
 
@@ -1203,9 +1258,11 @@ void (async () => {
   await orchestrator.recover();
   await werewolfEngine.recover();
   await clocktowerEngine.recover();
+  await undercoverEngine.recover();
+  await soupEngine.recover();
   await recoverQueuedCommands();
   void cleanupUnusedAttachmentData().catch(console.warn);
-  void cleanupOldTerminalReceipts().catch(console.warn);
+  void cleanupStorageArtifacts().catch(console.warn);
   await syncProviderWatchdog();
   await checkPendingProviders();
 })();
@@ -1227,41 +1284,38 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   (async () => {
+    // Content-script / provider-tab lifecycle messages validate tab ownership individually.
+    if (message?.type === 'PROVIDER_PAGE_BOOTSTRAP') {
+      const tabId = sender.tab?.id;
+      const provider = message.provider as ProviderId;
+      if (!tabId || !providerById[provider] || !await isManagedTab(tabId, provider)) return { success: false };
+      const state = await loadState();
+      const conversationNeeded = state.conversations.some((session) => Object.values(session.pendingOperations ?? {}).some((operation) => operation.provider === provider && (operation.phase === 'preparing' || session.bindings[provider]?.tabId === tabId)));
+      const gameNeeded = allGamePendingRecords(state).some((op) => op.provider === provider && (op.phase === 'preparing' || op.tabId === tabId));
+      if (conversationNeeded || gameNeeded || await isPrivateGameTab(tabId, provider)) await startPageFramePump(tabId, provider);
+      return { success: true };
+    }
+    if (message?.type === 'WAKE_PROVIDER_OPERATION') {
+      if (!sender.tab?.id) throw new Error('仅当前 AI 网页可以请求唤醒');
+      await new Promise<void>((resolve, reject) => { void wakeOperation(String(message.operationId), sender.tab!.id, resolve).catch(reject); });
+      return { success: true };
+    }
+    if (message?.type === 'RELEASE_PROVIDER_WAKE') {
+      const state = await loadState();
+      const operationId = String(message.operationId);
+      const owner = state.conversations.find((session) => session.pendingOperations?.[operationId]);
+      const operation = owner?.pendingOperations?.[operationId];
+      const gameMatch = allGamePendingRecords(state).find((op) => op.operationId === operationId && op.tabId === sender.tab?.id);
+      if ((operation && owner?.bindings[operation.provider]?.tabId === sender.tab?.id) || gameMatch) wakeReleases.get(operationId)?.();
+      return { success: true };
+    }
+
+    // All console/UI control messages must originate from the extension's own UI pages.
+    assertExtensionUiSender(sender);
+
     switch (message?.type) {
       case 'APPLY_UI_PATCH': {
-        if (sender.tab?.url && !sender.tab.url.startsWith(chrome.runtime.getURL('sidepanel/'))) throw new Error('只有扩展控制台可以修改会话设置');
         await orchestrator.applyUiPatch(message.patch);
-        return { success: true };
-      }
-      case 'PROVIDER_PAGE_BOOTSTRAP': {
-        const tabId = sender.tab?.id;
-        const provider = message.provider as ProviderId;
-        if (!tabId || !providerById[provider] || !await isManagedTab(tabId, provider)) return { success: false };
-        const state = await loadState();
-        const conversationNeeded = state.conversations.some((session) => Object.values(session.pendingOperations ?? {}).some((operation) => operation.provider === provider && (operation.phase === 'preparing' || session.bindings[provider]?.tabId === tabId)));
-        const gameNeeded = state.werewolfGames.some((game) => gamePendingTurns(game).some((operation) => operation.provider === provider && (operation.phase === 'preparing' || game.bindings[operation.playerId]?.tabId === tabId)));
-        const clocktowerNeeded = state.clocktowerGames.some((game) => clocktowerPendingTurns(game).some((operation) => operation.provider === provider && (operation.phase === 'preparing' || game.bindings[operation.playerId]?.tabId === tabId)));
-        const needed = conversationNeeded || gameNeeded || clocktowerNeeded;
-        if (needed || await isPrivateGameTab(tabId, provider)) await startPageFramePump(tabId, provider);
-        return { success: true };
-      }
-      case 'WAKE_PROVIDER_OPERATION': {
-        if (!sender.tab?.id) throw new Error('仅当前 AI 网页可以请求唤醒');
-        await new Promise<void>((resolve, reject) => { void wakeOperation(String(message.operationId), sender.tab!.id, resolve).catch(reject); });
-        return { success: true };
-      }
-      case 'RELEASE_PROVIDER_WAKE': {
-        const state = await loadState();
-        const operationId = String(message.operationId);
-        const owner = state.conversations.find((session) => session.pendingOperations?.[operationId]);
-        const operation = owner?.pendingOperations?.[operationId];
-        const game = state.werewolfGames.find((item) => Boolean(gamePendingByOperation(item, operationId)));
-        const gameOperation = game ? gamePendingByOperation(game, operationId) : undefined;
-        const gameMatches = Boolean(gameOperation && game?.bindings[gameOperation.playerId]?.tabId === sender.tab?.id);
-        const clockGame = state.clocktowerGames.find((item) => Boolean(clocktowerPendingByOperation(item, operationId)));
-        const clockOperation = clockGame ? clocktowerPendingByOperation(clockGame, operationId) : undefined;
-        const clockMatches = Boolean(clockOperation && clockGame?.bindings[clockOperation.playerId]?.tabId === sender.tab?.id);
-        if ((operation && owner?.bindings[operation.provider]?.tabId === sender.tab?.id) || gameMatches || clockMatches) wakeReleases.get(operationId)?.();
         return { success: true };
       }
       case 'GET_PROVIDER_STATUS': {
@@ -1331,6 +1385,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case 'SUMMARIZE_SESSION': {
         const commandId = await enqueueCommand({
           type: 'summary', sessionId: String(message.sessionId), provider: message.provider as ProviderId
+        });
+        return { success: true, commandId };
+      }
+      case 'BLIND_REVIEW_SESSION': {
+        const commandId = await enqueueCommand({
+          type: 'blind_review', sessionId: String(message.sessionId), provider: message.provider as ProviderId
         });
         return { success: true, commandId };
       }
@@ -1411,6 +1471,70 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       case 'DELETE_CLOCKTOWER_GAME': {
         await clocktowerEngine.deleteGame(String(message.gameId));
+        return { success: true };
+      }
+      case 'CREATE_UNDERCOVER_GAME': {
+        const game = await undercoverEngine.createGame(message.setup);
+        return { success: true, gameId: game.id };
+      }
+      case 'UPDATE_UNDERCOVER_SETUP': {
+        await undercoverEngine.updateSetup(message.setup);
+        return { success: true };
+      }
+      case 'SET_ACTIVE_UNDERCOVER_GAME': {
+        await undercoverEngine.setActiveGame(message.gameId ? String(message.gameId) : undefined);
+        return { success: true };
+      }
+      case 'START_UNDERCOVER_GAME': {
+        await undercoverEngine.startGame(String(message.gameId));
+        return { success: true };
+      }
+      case 'INTERRUPT_UNDERCOVER_GAME': {
+        await undercoverEngine.interruptGame(String(message.gameId));
+        return { success: true };
+      }
+      case 'RESUME_UNDERCOVER_GAME': {
+        await undercoverEngine.resumeGame(String(message.gameId));
+        return { success: true };
+      }
+      case 'SUBMIT_UNDERCOVER_HUMAN_ACTION': {
+        await undercoverEngine.submitHumanAction(String(message.gameId), message.submission ?? {});
+        return { success: true };
+      }
+      case 'DELETE_UNDERCOVER_GAME': {
+        await undercoverEngine.deleteGame(String(message.gameId));
+        return { success: true };
+      }
+      case 'CREATE_SOUP_GAME': {
+        const game = await soupEngine.createGame(message.setup);
+        return { success: true, gameId: game.id };
+      }
+      case 'UPDATE_SOUP_SETUP': {
+        await soupEngine.updateSetup(message.setup);
+        return { success: true };
+      }
+      case 'SET_ACTIVE_SOUP_GAME': {
+        await soupEngine.setActiveGame(message.gameId ? String(message.gameId) : undefined);
+        return { success: true };
+      }
+      case 'START_SOUP_GAME': {
+        await soupEngine.startGame(String(message.gameId));
+        return { success: true };
+      }
+      case 'INTERRUPT_SOUP_GAME': {
+        await soupEngine.interruptGame(String(message.gameId));
+        return { success: true };
+      }
+      case 'RESUME_SOUP_GAME': {
+        await soupEngine.resumeGame(String(message.gameId));
+        return { success: true };
+      }
+      case 'SUBMIT_SOUP_HUMAN_ACTION': {
+        await soupEngine.submitHumanAction(String(message.gameId), message.submission ?? {});
+        return { success: true };
+      }
+      case 'DELETE_SOUP_GAME': {
+        await soupEngine.deleteGame(String(message.gameId));
         return { success: true };
       }
       case 'SEND_TO_PROVIDER': {
