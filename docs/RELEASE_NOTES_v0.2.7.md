@@ -5,4 +5,10 @@
 - 改进狼人杀及海龟汤引擎、题库与历史记录，更新战绩榜和侧栏交互。
 - 增加平台注册、私密游戏窗口与清理、海龟汤题库等回归测试。
 
-本次同步源码与 dist/；未创建 GitHub Release 安装包。真实登录 Chrome 的各平台交互仍需人工验收。
+## 安装
+
+下载 `Multi-AI-Roundtable-v0.2.7.zip` 并解压，在 `chrome://extensions/` 开启开发者模式，选择「加载已解压的扩展程序」，指向解压出的 `dist/` 文件夹。可使用 `SHA256SUMS.txt` 校验安装包。
+
+## 验证状态
+
+TypeScript 类型检查、游戏引擎及功能回归测试（`npm test`）、生产构建（`npm run build`）均通过。真实登录 Chrome 的各平台交互仍需人工验收。
