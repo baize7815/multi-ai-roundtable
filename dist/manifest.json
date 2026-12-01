@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Multi AI Roundtable",
-  "version": "0.2.6",
-  "description": "Connect 10 logged-in AI web apps for parallel chat, AI roundtables, experts and original social deduction games.",
+  "version": "0.2.7",
+  "description": "Connect 13 logged-in AI web apps & agent workspaces for parallel chat, AI roundtables, experts and social deduction games.",
   "permissions": [
     "sidePanel",
     "tabs",
@@ -18,11 +18,17 @@
     "https://www.kimi.com/*",
     "https://www.qianwen.com/*",
     "https://chatglm.cn/*",
+    "https://original.chatglm.cn/*",
     "https://chatgpt.com/*",
     "https://gemini.google.com/*",
     "https://grok.com/*",
     "https://wenxin.baidu.com/*",
     "https://agent.minimax.cn/*",
+    "https://www.workbuddy.cn/*",
+    "https://workbuddy.cn/*",
+    "https://qwenwork.cn/*",
+    "https://www.qwenwork.cn/*",
+    "https://yuanbao.tencent.com/*",
     "https://*.qiniucs.com/*"
   ],
   "background": {
@@ -49,11 +55,17 @@
         "https://www.kimi.com/*",
         "https://www.qianwen.com/*",
         "https://chatglm.cn/*",
+        "https://original.chatglm.cn/*",
         "https://chatgpt.com/*",
         "https://gemini.google.com/*",
         "https://grok.com/*",
         "https://wenxin.baidu.com/*",
-        "https://agent.minimax.cn/*"
+        "https://agent.minimax.cn/*",
+        "https://www.workbuddy.cn/*",
+        "https://workbuddy.cn/*",
+        "https://qwenwork.cn/*",
+        "https://www.qwenwork.cn/*",
+        "https://yuanbao.tencent.com/*"
       ],
       "js": [
         "content/page-liveness.js"
@@ -67,10 +79,16 @@
         "https://www.kimi.com/*",
         "https://www.qianwen.com/*",
         "https://chatglm.cn/*",
+        "https://original.chatglm.cn/*",
         "https://chatgpt.com/*",
         "https://gemini.google.com/*",
         "https://grok.com/*",
-        "https://wenxin.baidu.com/*"
+        "https://wenxin.baidu.com/*",
+        "https://www.workbuddy.cn/*",
+        "https://workbuddy.cn/*",
+        "https://qwenwork.cn/*",
+        "https://www.qwenwork.cn/*",
+        "https://yuanbao.tencent.com/*"
       ],
       "js": [
         "content/provider-bootstrap.js"
@@ -133,7 +151,8 @@
     },
     {
       "matches": [
-        "https://chatglm.cn/*"
+        "https://chatglm.cn/*",
+        "https://original.chatglm.cn/*"
       ],
       "js": [
         "content/zhipu.js"
@@ -182,6 +201,35 @@
       ],
       "js": [
         "content/minimax.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.workbuddy.cn/*",
+        "https://workbuddy.cn/*"
+      ],
+      "js": [
+        "content/workbuddy.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://qwenwork.cn/*",
+        "https://www.qwenwork.cn/*"
+      ],
+      "js": [
+        "content/qwenwork.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://yuanbao.tencent.com/*"
+      ],
+      "js": [
+        "content/yuanbao.js"
       ],
       "run_at": "document_idle"
     }

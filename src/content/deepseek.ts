@@ -1,4 +1,4 @@
-import { recoverStableProviderReply, responseMatchesBaseline, saveResponseBaseline, confirmResponseBaseline, restoreResponseBaseline, noteMonitorActivity, confirmProviderSubmission, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, responseCompletionReady, setFileInputFiles, setTextareaText, sleep, visible, waitForDomMutation } from './common';
+import { recoverStableProviderReply, responseMatchesBaseline, saveResponseBaseline, confirmResponseBaseline, restoreResponseBaseline, noteMonitorActivity, confirmProviderSubmission, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, responseCompletionReady, setFileInputFiles, setTextareaText, sleep, visible, waitForDomMutation, waitForUploadReady } from './common';
 import type { ComposerPayload } from '../shared/types';
 
 const PROVIDER = 'deepseek' as const;
@@ -28,12 +28,14 @@ function findCancelButton(): HTMLElement | null {
   ].filter(Boolean).join(' '))) ?? null;
 }
 
-async function uploadAttachments(payload: ComposerPayload): Promise<void> {
+async function uploadAttachments(payload: ComposerPayload, input?: HTMLTextAreaElement): Promise<void> {
   if (!payload.attachments.length) return;
-  const input = document.querySelector('input[type="file"][multiple]');
-  if (!(input instanceof HTMLInputElement)) throw new Error('DeepSeek 当前页面找不到附件上传入口');
-  setFileInputFiles(input, payload.attachments);
-  await sleep(600);
+  const fileInput = document.querySelector('input[type="file"][multiple], input[type="file"]');
+  if (!(fileInput instanceof HTMLInputElement)) throw new Error('DeepSeek 当前页面找不到附件上传入口');
+  setFileInputFiles(fileInput, payload.attachments);
+  await waitForUploadReady({
+    sendReady: () => Boolean(input ? findSendButton(input) : true)
+  });
 }
 
 function isThinkingElement(element: Element): boolean {
@@ -79,17 +81,23 @@ function responseCount(): number {
 
 function responseLooksComplete(): boolean {
   const latest = latestFinalResponse();
-  const row = latest?.closest('[data-virtual-list-item-key]');
-  return Boolean(row?.querySelector('[aria-label="Read aloud"], [title="Read aloud"], [aria-label="朗读"], [title="朗读"]'));
+  if (!latest) return false;
+  const row = latest.closest('[data-virtual-list-item-key]') ?? latest.parentElement?.parentElement;
+  if (!row) return false;
+  if (row.querySelector('[aria-label="Read aloud"], [title="Read aloud"], [aria-label="朗读"], [title="朗读"]')) return true;
+  return !findCancelButton() && Boolean(row.querySelector('[aria-label*="Copy" i], [title*="Copy" i], [aria-label*="复制"], [title*="复制"], .ds-icon-button'));
 }
 
 async function monitorResponse(operationId: string, generation: number, baselineCount: number, baselineAnswerKeys?: Set<string>): Promise<void> {
   let started = false;
+  let sawGeneration = false;
   let last = '';
   let lastChangeAt = Date.now();
   const startedAt = Date.now();
   while (generation === monitorAbort && Date.now() - startedAt < PROVIDER_MONITOR_MAX_MS) {
     noteMonitorActivity(operationId);
+    const generating = Boolean(findCancelButton());
+    sawGeneration ||= generating;
     const entries = assistantAnswerEntries();
     const count = entries.length;
     const hasNewKey = Boolean(baselineAnswerKeys && entries.some((entry) => entry.key && !baselineAnswerKeys.has(entry.key)));
@@ -110,7 +118,12 @@ async function monitorResponse(operationId: string, generation: number, baseline
       emitProviderEvent({ type: 'PROVIDER_RESPONSE_DELTA', provider: PROVIDER, operationId, text });
     } else if (started && text === last) {
       const explicitComplete = responseLooksComplete();
-      if (responseCompletionReady({ lastChangeAt, explicitComplete, generationActive: !explicitComplete && Boolean(findCancelButton()) })) {
+      if (responseCompletionReady({
+        lastChangeAt,
+        explicitComplete,
+        generationActive: !explicitComplete && generating,
+        observedGenerationComplete: sawGeneration && !generating
+      })) {
         emitProviderEvent({ type: 'PROVIDER_RESPONSE_COMPLETED', provider: PROVIDER, operationId, text: last });
         if (activeOperationId === operationId) activeOperationId = null;
         return;
@@ -147,7 +160,7 @@ async function send(payload: ComposerPayload, operationId: string): Promise<void
   const baselineAnswerKeys = new Set(initialEntries.map((item) => item.key).filter((key): key is string => Boolean(key)));
   const baselineRows = new Set([...document.querySelectorAll('[data-virtual-list-item-key]')].map((row) => row.getAttribute('data-virtual-list-item-key')));
   await saveResponseBaseline(operationId, PROVIDER, baselineCount, initialEntries.at(-1)?.key);
-  await uploadAttachments(payload);
+  await uploadAttachments(payload, input);
   if (activeOperationId !== operationId || generation !== monitorAbort) throw new Error('AI 操作已中断');
   input.focus();
   setTextareaText(input, payload.text);

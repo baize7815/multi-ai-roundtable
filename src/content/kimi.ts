@@ -1,4 +1,4 @@
-import { recoverStableProviderReply, noteMonitorActivity, confirmProviderSubmission, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, responseCompletionReady, setContentEditableText, setFileInputFiles, sleep, visible, waitForDomMutation } from './common';
+import { recoverStableProviderReply, noteMonitorActivity, confirmProviderSubmission, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, responseCompletionReady, setContentEditableText, setFileInputFiles, sleep, visible, waitForDomMutation, waitForUploadReady } from './common';
 import type { ComposerPayload } from '../shared/types';
 
 const PROVIDER = 'kimi' as const;
@@ -15,10 +15,10 @@ function findInput(): HTMLElement {
 
 async function uploadAttachments(payload: ComposerPayload): Promise<void> {
   if (!payload.attachments.length) return;
-  const input = [...document.querySelectorAll('input[type="file"][multiple]')].find((item) => item instanceof HTMLInputElement) as HTMLInputElement | undefined;
+  const input = [...document.querySelectorAll('input[type="file"][multiple], input[type="file"]')].find((item) => item instanceof HTMLInputElement) as HTMLInputElement | undefined;
   if (!input) throw new Error('Kimi 当前页面找不到附件上传入口');
   setFileInputFiles(input, payload.attachments);
-  await sleep(650);
+  await waitForUploadReady({ sendReady: () => Boolean(findSendButton()) });
 }
 
 function findSendButton(): HTMLElement | null {
@@ -49,16 +49,22 @@ function responseCount(): number {
 }
 
 function responseLooksComplete(): boolean {
-  return Boolean(latestAssistant()?.querySelector('.segment-assistant-actions'));
+  const item = latestAssistant();
+  if (!item) return false;
+  if (item.querySelector('.segment-assistant-actions')) return true;
+  return !findCancelButton() && Boolean(item.querySelector('[aria-label*="复制"], [title*="复制"], [aria-label*="Copy" i], [class*="assistant-action"]'));
 }
 
 async function monitorResponse(operationId: string, generation: number, baselineCount: number): Promise<void> {
   let started = false;
+  let sawGeneration = false;
   let last = '';
   let lastChangeAt = Date.now();
   const startedAt = Date.now();
   while (generation === monitorAbort && Date.now() - startedAt < PROVIDER_MONITOR_MAX_MS) {
     noteMonitorActivity(operationId);
+    const generating = Boolean(findCancelButton());
+    sawGeneration ||= generating;
     const count = responseCount();
     if (!started && count <= baselineCount) { await waitForDomMutation(); continue; }
     const text = readResponse();
@@ -71,7 +77,15 @@ async function monitorResponse(operationId: string, generation: number, baseline
       lastChangeAt = Date.now();
       emitProviderEvent({ type: 'PROVIDER_RESPONSE_DELTA', provider: PROVIDER, operationId, text });
     } else if (started && text === last) {
-      if (responseCompletionReady({ lastChangeAt, explicitComplete: responseLooksComplete(), generationActive: Boolean(findCancelButton()), visibleFallbackMs: 12000, hiddenFallbackMs: 20000 })) {
+      const explicitComplete = responseLooksComplete();
+      if (responseCompletionReady({
+        lastChangeAt,
+        explicitComplete,
+        generationActive: !explicitComplete && generating,
+        observedGenerationComplete: sawGeneration && !generating,
+        visibleFallbackMs: 10000,
+        hiddenFallbackMs: 14000
+      })) {
         emitProviderEvent({ type: 'PROVIDER_RESPONSE_COMPLETED', provider: PROVIDER, operationId, text: last });
         if (activeOperationId === operationId) activeOperationId = null;
         await chrome.storage.local.remove(`${JOURNAL_PREFIX}${operationId}`);

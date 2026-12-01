@@ -1,11 +1,14 @@
 import { providerById } from '../shared/providers';
+import { archiveGameForLeaderboard } from '../shared/leaderboard';
 import { loadState } from '../shared/storage';
 import type { ComposerPayload, PersistedState, ProviderEvent, ProviderId } from '../shared/types';
 import {
   addSoupEvent,
+  buildSoupComposePrompt,
   buildSoupDetectivePrompt,
   buildSoupHostPrompt,
   createSoupGame,
+  parseSoupComposeReply,
   parseSoupDetectiveTurn,
   parseSoupHostVerdict,
   SOUP_VERDICT_LABELS,
@@ -13,6 +16,7 @@ import {
   soupId,
   soupParticipantBySeat
 } from '../game/soup/core';
+import { RANDOM_SOUP_PUZZLES } from '../game/soup/puzzles';
 import type {
   SoupGameSession,
   SoupPendingTurn,
@@ -48,12 +52,49 @@ function setPhase(game: SoupGameSession, phase: SoupPhase): void {
   game.updatedAt = Date.now();
 }
 
+const MAX_PUZZLE_HISTORY = 80;
+
+function recordPuzzleHistory(state: PersistedState, title: string, surface: string): void {
+  state.soupPuzzleHistory ??= [];
+  const gist = surface.replace(/\s+/g, ' ').slice(0, 40);
+  if (state.soupPuzzleHistory.some((item) => item.title === title && item.gist === gist)) return;
+  state.soupPuzzleHistory.push({ title, gist, at: Date.now() });
+  if (state.soupPuzzleHistory.length > MAX_PUZZLE_HISTORY) {
+    state.soupPuzzleHistory = state.soupPuzzleHistory.slice(-MAX_PUZZLE_HISTORY);
+  }
+}
+
+function fallbackBuiltinPuzzle(game: SoupGameSession, state: PersistedState) {
+  const played = new Set((state.soupPuzzleHistory ?? []).map((item) => item.title));
+  const fresh = RANDOM_SOUP_PUZZLES.filter((item) => !played.has(item.title));
+  const pool = fresh.length ? fresh : RANDOM_SOUP_PUZZLES;
+  return structuredClone(pool[game.seed % pool.length]);
+}
+
 function nextStep(game: SoupGameSession): { pending?: SoupPendingTurn; waiting?: boolean; changed?: boolean } {
   if (game.status !== 'running' || game.pendingTurn || game.pendingHumanAction || game.winner) return { waiting: true };
 
   const detectives = soupDetectiveSeats(game);
   const host = soupParticipantBySeat(game, 0);
   if (!host?.providerId) throw new Error('汤主缺少 AI 模型配置');
+
+  if (game.phase === 'host_compose') {
+    const pending: SoupPendingTurn = {
+      operationId: soupId('soup-op'),
+      turnId: soupId('soup-turn'),
+      playerId: host.id,
+      seat: 0,
+      provider: host.providerId,
+      phaseId: game.phaseId,
+      kind: 'host_compose',
+      prompt: buildSoupComposePrompt(game),
+      retryCount: 0,
+      startedAt: Date.now(),
+      phase: 'preparing'
+    };
+    game.pendingTurn = pending;
+    return { pending, changed: true };
+  }
 
   if (game.phase === 'question' || game.phase === 'final_solve') {
     const finalMode = game.phase === 'final_solve';
@@ -186,7 +227,8 @@ export function createSoupEngine(bridge: SoupProviderBridge) {
 
   async function createGame(setup: SoupSetupSettings): Promise<SoupGameSession> {
     if (!providerById[setup.hostProviderId]?.enabled) throw new Error('请选择可用的汤主模型');
-    const game = createSoupGame(setup);
+    const history = (await loadState()).soupPuzzleHistory ?? [];
+    const game = createSoupGame(setup, undefined, history);
     await mutatePersistedState((state) => {
       state.soupGames.push(game);
       state.activeSoupGameId = game.id;
@@ -228,9 +270,15 @@ export function createSoupEngine(bridge: SoupProviderBridge) {
       for (const b of bindings) game.bindings[b.playerId] = { provider: b.provider, tabId: b.binding.tabId, conversationUrl: b.binding.conversationUrl };
       game.status = 'running';
       game.lastError = undefined;
-      addSoupEvent(game, 'surface', `【汤面 · ${game.puzzle.title}】\n${game.puzzle.surface}`);
-      addSoupEvent(game, 'truth_reveal', `【汤主秘密汤底】\n${game.puzzle.truth}`, { visibility: { type: 'host' } });
-      setPhase(game, 'question');
+      if (game.puzzle.aiGenerated && !game.puzzle.surface) {
+        addSoupEvent(game, 'notice', `🎩 汤主（${providerById[game.participants[0].providerId!]?.label ?? '汤主'}）正在构思一道全新的原创谜题…`);
+        setPhase(game, 'host_compose');
+      } else {
+        addSoupEvent(game, 'surface', `【汤面 · ${game.puzzle.title}】\n${game.puzzle.surface}`);
+        addSoupEvent(game, 'truth_reveal', `【汤主秘密汤底】\n${game.puzzle.truth}`, { visibility: { type: 'host' } });
+        recordPuzzleHistory(state, game.puzzle.title, game.puzzle.surface);
+        setPhase(game, 'question');
+      }
     });
     notify(gameId);
     await scheduleAdvance(gameId);
@@ -344,6 +392,47 @@ export function createSoupEngine(bridge: SoupProviderBridge) {
           cur.bindings[pending.playerId] = { provider: pending.provider, tabId: event.tabId, conversationUrl: event.url || cur.bindings[pending.playerId]?.conversationUrl };
         }
 
+        if (pending.kind === 'host_compose') {
+          const composed = parseSoupComposeReply(event.text ?? '');
+          if (!composed.ok) {
+            if (pending.retryCount < 1) {
+              retryTurn = {
+                ...pending,
+                operationId: soupId('soup-op'),
+                turnId: soupId('soup-turn'),
+                prompt: buildSoupComposePrompt(cur, composed.error),
+                retryCount: pending.retryCount + 1,
+                startedAt: Date.now(),
+                phase: 'preparing',
+                responseStartedAt: undefined,
+                responseLastActivityAt: undefined,
+                submissionUnconfirmedAt: undefined
+              };
+              cur.pendingTurn = structuredClone(retryTurn);
+              return;
+            }
+            // The host failed twice: fall back to a built-in puzzle so the game still starts.
+            cur.puzzle = fallbackBuiltinPuzzle(cur, next);
+            addSoupEvent(cur, 'notice', `汤主未能按格式出题（${composed.error}），本局改用题库《${cur.puzzle.title}》。`);
+          } else {
+            cur.puzzle = {
+              id: `ai-${cur.id}`,
+              title: composed.title,
+              difficulty: cur.composeBrief?.difficulty ?? 'medium',
+              surface: composed.surface,
+              truth: composed.truth,
+              keyClues: composed.keyClues,
+              aiGenerated: true
+            };
+          }
+          cur.title = `海龟汤《${cur.puzzle.title}》· ${new Date(cur.createdAt).toLocaleString('zh-CN', { hour12: false })}`;
+          addSoupEvent(cur, 'surface', `【汤面 · ${cur.puzzle.title}】\n${cur.puzzle.surface}`);
+          addSoupEvent(cur, 'truth_reveal', `【汤主秘密汤底】\n${cur.puzzle.truth}`, { visibility: { type: 'host' } });
+          recordPuzzleHistory(next, cur.puzzle.title, cur.puzzle.surface);
+          setPhase(cur, 'question');
+          return;
+        }
+
         if (pending.kind === 'question' || pending.kind === 'final_solve') {
           const parsed = parseSoupDetectiveTurn(event.text ?? '');
           const isSolve = pending.kind === 'final_solve' || parsed.isSolveAttempt;
@@ -435,6 +524,7 @@ export function createSoupEngine(bridge: SoupProviderBridge) {
     const tabs = await mutatePersistedState((state) => {
       const game = gameById(state, gameId);
       if (game.status === 'running' || game.status === 'waiting_human' || game.pendingTurn) throw new Error('请先中断正在运行的海龟汤对局');
+      archiveGameForLeaderboard(state, 'soup', game);
       const ids = [...new Set(Object.values(game.bindings).map((b) => b.tabId))];
       state.soupGames = state.soupGames.filter((item) => item.id !== gameId);
       if (state.activeSoupGameId === gameId) state.activeSoupGameId = undefined;

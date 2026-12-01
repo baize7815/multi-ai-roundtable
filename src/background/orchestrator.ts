@@ -108,6 +108,14 @@ function buildDebateInstruction(role: DebateRole, round: number, totalRounds: nu
   return '你是【独立裁判】，本轮为阶段评议。请梳理正反双方的核心分歧与待验证假设，并向正反双方各提出 1–2 个下一轮必须正面回答的尖锐问题。';
 }
 
+const MAX_SEQUENTIAL_SINGLE_MSG_CHARS = 6500;
+const MAX_SEQUENTIAL_TOTAL_BODY_CHARS = 24000;
+
+function trimSequentialText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n…[内容过长已精简]`;
+}
+
 function buildSequentialPrompt(session: ConversationSession, provider: ProviderId): string {
   const execution = session.execution;
   const round = (execution?.roundIndex ?? 0) + 1;
@@ -123,9 +131,16 @@ function buildSequentialPrompt(session: ConversationSession, provider: ProviderI
   const unseen = session.messages
     .slice(lastOwnIndex + 1)
     .filter((message) => message.role === 'user' || (message.role === 'assistant' && message.provider !== provider && message.status === 'completed' && !message.kind));
-  const body = unseen.length
-    ? unseen.map((message) => `【${message.role === 'user' ? '用户议题 / 补充指导' : expertDisplayLabel(session, message.provider)}】\n${message.text}`).join('\n\n')
+  let rawBody = unseen.length
+    ? unseen.map((message) => {
+        const cap = message.role === 'user' ? 10000 : MAX_SEQUENTIAL_SINGLE_MSG_CHARS;
+        return `【${message.role === 'user' ? '用户议题 / 补充指导' : expertDisplayLabel(session, message.provider)}】\n${trimSequentialText(message.text, cap)}`;
+      }).join('\n\n')
     : '暂无新发言，请根据已知议题补充有价值的观点。';
+  if (rawBody.length > MAX_SEQUENTIAL_TOTAL_BODY_CHARS) {
+    rawBody = `…[早期发言已自动折叠]\n\n${rawBody.slice(-MAX_SEQUENTIAL_TOTAL_BODY_CHARS)}`;
+  }
+  const body = rawBody;
   const first = lastOwnIndex < 0 && unseen.every((message) => message.role === 'user');
 
   if (session.mode === 'roundtable' && session.roundtableStyle === 'debate') {
@@ -171,7 +186,9 @@ function touch(session: ConversationSession): void {
 }
 
 function scrubSelfIdentity(text: string): string {
-  return text.replace(/(?:我是|作为)\s*(?:豆包|DeepSeek|Kimi|通义千问|千问|智谱清言|ChatGLM|ChatGPT|GPT|Gemini|Grok|文心一言|文心|MiniMax)/gi, '本模型');
+  return text
+    .replace(/(?:我是|作为|身为|由)\s*(?:豆包|DeepSeek|Kimi|通义千问|千问办公|千问|QwenWork|Qwen|智谱清言|ChatGLM|GLM|ChatGPT|GPT|Gemini|Grok|文心一言|文心|ERNIE|MiniMax|WorkBuddy|腾讯\s*WorkBuddy)/gi, '本模型')
+    .replace(/\b(?:I\s+am|I'm|As(?:\s+an?)?)\s+(?:ChatGPT|GPT-[0-9A-Za-z.-]+|DeepSeek(?:-[A-Za-z0-9.]+)?|Gemini(?:\s+[0-9A-Za-z.-]+)?|Grok(?:\s+[0-9A-Za-z.-]+)?|Kimi|Qwen[0-9A-Za-z.-]*|GLM-[0-9A-Za-z.-]+|MiniMax|WorkBuddy|QwenWork)\b/gi, '本模型');
 }
 
 export function createBackgroundOrchestrator(bridge: ProviderBridge) {

@@ -33,6 +33,8 @@ let formatRepairCount = 0;
 let cancelCount = 0;
 let activeVoteSends = 0;
 let maxConcurrentVoteSends = 0;
+let activeNightKillSends = 0;
+let maxConcurrentNightKillSends = 0;
 
 function replyForPrompt(prompt: string): string {
   if (!prompt.includes('[MACHINE ACTION]')) return '我只根据当前允许看到的信息发言，并继续推进本局。';
@@ -49,9 +51,14 @@ engine = createWerewolfEngine({
     const actualTab = tabId ?? ++tabSequence;
     if (payload.text.includes('[FORMAT REPAIR]')) formatRepairCount += 1;
     const voteTurn = /\[\[ACTION\s*:\s*VOTE:/i.test(payload.text);
+    const killTurn = /\[\[ACTION\s*:\s*KILL:/i.test(payload.text);
     if (voteTurn) {
       activeVoteSends += 1;
       maxConcurrentVoteSends = Math.max(maxConcurrentVoteSends, activeVoteSends);
+    }
+    if (killTurn) {
+      activeNightKillSends += 1;
+      maxConcurrentNightKillSends = Math.max(maxConcurrentNightKillSends, activeNightKillSends);
     }
     if (autoComplete) setTimeout(() => { void (async () => {
       try {
@@ -67,11 +74,13 @@ engine = createWerewolfEngine({
         await engine.handleProviderEvent(completed);
       } finally {
         if (voteTurn) activeVoteSends -= 1;
+        if (killTurn) activeNightKillSends -= 1;
       }
-    })(); }, voteTurn ? 5 : 0);
+    })(); }, voteTurn || killTurn ? 5 : 0);
     return { tabId: actualTab, conversationUrl: conversationUrl ?? `https://test.invalid/${provider}/${actualTab}` };
   },
-  cancel: async () => { cancelCount += 1; }
+  cancel: async () => { cancelCount += 1; },
+  closeTab: async () => undefined
 });
 
 async function waitForTerminal(gameId: string, timeoutMs = 8000) {
@@ -105,7 +114,8 @@ for (const playerCount of [6, 7, 8] as const) {
   assert.equal(ended.events.some((event) => /<action>|\[\[ACTION/i.test(event.content)), false, '机器动作标记不得进入可显示游戏事件');
   assert.equal(new Set(ended.committedActionIds).size, ended.committedActionIds.length, '动作提交必须 exactly-once');
 }
-assert.equal(maxConcurrentVoteSends, 1, '游戏隐藏投票必须串行调度 Provider，避免多个后台网页互相抢占活跃状态');
+assert.ok(maxConcurrentVoteSends >= 2 && maxConcurrentVoteSends <= 4, `白天公开投票应并发调度 2-4 位 AI 加速结算（实测并发峰值=${maxConcurrentVoteSends}）`);
+assert.equal(maxConcurrentNightKillSends, 1, '夜间刀人阶段仍应保持串行调度');
 
 invalidNextMachineAction = true;
 formatRepairCount = 0;

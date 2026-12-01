@@ -1,16 +1,16 @@
 # Multi AI Roundtable
 
-> **Ten AI websites. One multi-agent workspace.**
+> **Thirteen AI websites. One multi-agent workspace.**
 
 Use your signed-in AI websites for parallel answers, sequential discussions, expert collaboration and AI social-deduction games. No separate vendor API keys are required.
 
 **Author:** [@baize7815](https://github.com/baize7815) · Chrome MV3 · TypeScript · Free, non-commercial community project · [中文](README.md)
 
-> **Source v0.2.6** adds Undercover and Turtle Soup games, a leaderboard, roundtable debates, anonymous reviews and checkpoints. The new features and live logged-in Chrome interactions still need verification. [Release notes](docs/RELEASE_NOTES_v0.2.6.md).
+> **Source v0.2.7** adds Yuanbao, WorkBuddy and Qwen Work, and improves private game window management, Turtle Soup puzzles and leaderboards. Source and dist/ are synchronized; live logged-in Chrome interactions still need verification. [Release notes](docs/RELEASE_NOTES_v0.2.7.md).
 
 ## Highlights
 
-- Ten web AI integrations: Doubao, DeepSeek, Kimi, Qwen, Zhipu, ChatGPT, Gemini, Grok, Wenxin and MiniMax.
+- Thirteen web AI integrations: Doubao, DeepSeek, Kimi, Qwen, Zhipu, ChatGPT, Gemini, Grok, Wenxin, MiniMax, Yuanbao, WorkBuddy and Qwen Work.
 - AI Chat: compare concurrent responses from multiple providers; optionally assign a reusable per-provider prompt preset, applied on the next send, including in existing conversations. Re-applying a different preset sends the new instructions once.
 - AI Roundtable: strict sequential relay and multiple discussion rounds.
 - Expert Team: private per-provider role presets for cooperative analysis.

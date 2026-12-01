@@ -1,4 +1,25 @@
-import { recoverStableProviderReply, responseMatchesBaseline, saveResponseBaseline, confirmResponseBaseline, restoreResponseBaseline, noteMonitorActivity, composerTextMatches, confirmProviderSubmission, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, responseCompletionReady, setFileInputFiles, setTextareaText, sleep, visible, waitForDomMutation } from './common';
+import {
+  recoverStableProviderReply,
+  responseMatchesBaseline,
+  saveResponseBaseline,
+  confirmResponseBaseline,
+  restoreResponseBaseline,
+  noteMonitorActivity,
+  composerTextMatches,
+  confirmProviderSubmission,
+  elementToMarkdown,
+  emitProviderEvent,
+  installProviderHarness,
+  PROVIDER_MONITOR_MAX_MS,
+  responseCompletionReady,
+  setContentEditableText,
+  setFileInputFiles,
+  setTextareaText,
+  sleep,
+  visible,
+  waitForDomMutation,
+  waitForUploadReady
+} from './common';
 import type { ComposerPayload } from '../shared/types';
 
 const PROVIDER = 'zhipu' as const;
@@ -7,26 +28,83 @@ let monitorAbort = 0;
 let lastComposerIcon = '';
 let composerIconIsStop = false;
 
-function findInput(): HTMLTextAreaElement {
-  const inputs = [...document.querySelectorAll('textarea.scroll-display-none, textarea')].filter(visible);
-  const input = inputs.at(-1);
-  if (!(input instanceof HTMLTextAreaElement)) throw new Error('找不到智谱清言输入框');
-  return input;
+const INPUT_SELECTORS = [
+  '.chat-textarea textarea',
+  '.input-area textarea',
+  'textarea.el-textarea__inner',
+  'textarea.scroll-display-none',
+  '#search-input-box textarea',
+  '.chat-footer [contenteditable="true"]',
+  '.input-area [contenteditable="true"]',
+  'div.ProseMirror[contenteditable="true"]',
+  '[role="textbox"][contenteditable="true"]',
+  'textarea'
+];
+
+function isWafTrap(element: Element): boolean {
+  const id = element.id || '';
+  return id === 'renderData' || /waf/i.test(id);
+}
+
+function findInput(): HTMLElement {
+  for (const selector of INPUT_SELECTORS) {
+    const candidates = [...document.querySelectorAll<HTMLElement>(selector)]
+      .filter((el) => visible(el) && !isWafTrap(el));
+    const picked = candidates.at(-1);
+    if (picked) return picked;
+  }
+  throw new Error('找不到智谱清言输入框');
+}
+
+function readInputText(input: HTMLElement): string {
+  return input instanceof HTMLTextAreaElement
+    ? input.value
+    : (input.innerText || input.textContent || '');
+}
+
+function writeInputText(input: HTMLElement, text: string): void {
+  if (input instanceof HTMLTextAreaElement) setTextareaText(input, text);
+  else setContentEditableText(input, text);
+}
+
+function findSendButton(): HTMLElement | null {
+  const modern = [...document.querySelectorAll<HTMLElement>(
+    'button.send-button:not(.send-button--disabled):not(.send-button--stop), .send-action button:not(:disabled):not(.send-button--disabled):not(.send-button--stop), button[aria-label="发送"]:not(:disabled):not(.send-button--disabled)'
+  )].filter(visible).at(-1);
+  if (modern) return modern;
+
+  const legacy = [...document.querySelectorAll<HTMLElement>('.enter-icon-container:not(.empty)')].filter(visible).at(-1);
+  if (legacy) return legacy;
+
+  return null;
 }
 
 async function uploadAttachments(payload: ComposerPayload): Promise<void> {
   if (!payload.attachments.length) return;
-  const input = document.querySelector('input.el-upload__input[type="file"][multiple], input[type="file"][multiple]');
+  const input = document.querySelector<HTMLInputElement>(
+    'input.file-input[type="file"], input.el-upload__input[type="file"][multiple], input[type="file"][multiple], input[type="file"]'
+  );
   if (!(input instanceof HTMLInputElement)) throw new Error('智谱清言当前页面找不到附件上传入口');
   setFileInputFiles(input, payload.attachments);
-  await sleep(650);
+  await waitForUploadReady({
+    uploading: () => Boolean(document.querySelector('.upload-card__status.is-uploading, .upload-card__image-overlay.is-loading, .is-uploading')),
+    sendReady: () => Boolean(findSendButton())
+  });
 }
 
 function findCancelButton(): HTMLElement | null {
+  const modernStop = [...document.querySelectorAll<HTMLElement>(
+    'button.send-button.send-button--stop, button[aria-label="停止生成"], .send-button__icon--stop'
+  )].filter(visible).at(-1);
+  if (modernStop) return modernStop.closest('button') ?? modernStop;
+
   const candidates = [...document.querySelectorAll('button,[role="button"],.enter-icon-container')].filter(visible) as HTMLElement[];
-  const labelled = candidates.find((item) => /停止|中断|stop/i.test(`${item.textContent ?? ''} ${item.getAttribute('aria-label') ?? ''} ${item.className}`));
+  const labelled = candidates.find((item) => /停止生成|停止对话|停止|中断|打断|stop/i.test(
+    `${item.textContent ?? ''} ${item.getAttribute('aria-label') ?? ''} ${item.getAttribute('title') ?? ''} ${item.className}`
+  ));
   if (labelled) return labelled;
-  // The current composer uses an unlabelled SVG image while generating:
+
+  // Classic ChatGLM uses an unlabelled SVG image while generating:
   // a white 12x12 stop square inside its circular button.
   const composer = [...document.querySelectorAll<HTMLElement>('.enter-icon-container')].filter(visible).at(-1);
   const icon = composer?.querySelector<HTMLImageElement>('img.enter_icon');
@@ -45,15 +123,25 @@ function findCancelButton(): HTMLElement | null {
   return composer && composerIconIsStop ? composer : null;
 }
 
+function answerElements(): HTMLElement[] {
+  const modern = [...document.querySelectorAll<HTMLElement>('[data-message-role="assistant"]')].filter(visible);
+  if (modern.length) return modern;
+  return [...document.querySelectorAll<HTMLElement>('.answer')].filter(visible);
+}
+
 function latestAnswer(): HTMLElement | null {
-  const answers = [...document.querySelectorAll('.answer')].filter(visible);
-  return answers.at(-1) as HTMLElement | undefined ?? null;
+  return answerElements().at(-1) ?? null;
 }
 
 const THINKING_CONTAINER_SELECTOR = [
   '.text-thinking-content',
   '.thinking-content',
   '.reasoning-content',
+  '.think-content',
+  '[class*="think-block" i]',
+  '[class*="thinking" i]',
+  '[class*="tool-call" i]',
+  '[class*="tool_call" i]',
   '[data-testid*="thinking"]',
   '[data-testid*="reasoning"]'
 ].join(',');
@@ -67,33 +155,70 @@ function finalAnswerNodes(answer: HTMLElement): HTMLElement[] {
     .filter((node) => visible(node) && !isThinkingContent(node));
   const candidates = resultNodes.length
     ? resultNodes
-    : [...answer.querySelectorAll<HTMLElement>('.answer-content-wrap .markdown-body, .markdown-body')]
+    : [...answer.querySelectorAll<HTMLElement>('.chat-list__message-main .markdown-body, .answer-content-wrap .markdown-body, .markdown-body')]
       .filter((node) => visible(node) && !isThinkingContent(node));
 
-  // ChatGLM can split one final answer across multiple markdown containers.
-  // Keep all top-level final nodes, but drop nested duplicates so the answer
-  // is neither truncated nor repeated.
-  return candidates.filter((node, index) => !candidates.some((other, otherIndex) => otherIndex !== index && other.contains(node)));
+  if (candidates.length) {
+    return candidates.filter((node, index) => !candidates.some((other, otherIndex) => otherIndex !== index && other.contains(node)));
+  }
+
+  const main = answer.querySelector<HTMLElement>('.chat-list__message-main');
+  if (main && visible(main) && !isThinkingContent(main)) return [main];
+  return [];
 }
 
 function readResponse(): string {
   const answer = latestAnswer();
   if (!answer) return '';
   const finals = finalAnswerNodes(answer);
-  return finals.map((node) => elementToMarkdown(node)).filter(Boolean).join('\n\n').trim();
+  if (!finals.length) return '';
+  return finals.map((node) => {
+    const clone = node.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll(THINKING_CONTAINER_SELECTOR).forEach((el) => el.remove());
+    return elementToMarkdown(clone);
+  }).filter(Boolean).join('\n\n').trim();
 }
 
 function responseCount(): number {
-  return [...document.querySelectorAll('.answer')].filter(visible).length;
+  return answerElements().length;
+}
+
+function answerStatusBusy(): boolean {
+  const latest = latestAnswer();
+  const status = latest?.getAttribute('data-message-status')?.toLowerCase();
+  return status === 'waiting' || status === 'init' || status === 'loading' || status === 'streaming';
+}
+
+function responseLooksComplete(): boolean {
+  const latest = latestAnswer();
+  if (!latest) return false;
+  const status = latest.getAttribute('data-message-status')?.toLowerCase();
+  if (status === 'finish' || status === 'completed' || status === 'done') return true;
+  if (findCancelButton() || answerStatusBusy()) return false;
+  return Boolean(latest.querySelector('[aria-label*="复制"], [title*="复制"], [class*="copy" i], .interact-operate'));
 }
 
 function questionElements(): HTMLElement[] {
+  const modern = [...document.querySelectorAll<HTMLElement>('[data-message-role="user"]')].filter(visible);
+  if (modern.length) return modern;
   return [...document.querySelectorAll<HTMLElement>('.conversation.question')].filter(visible);
 }
 
 function questionText(question: HTMLElement): string {
-  const content = question.querySelector<HTMLElement>('.question-txt') ?? question;
+  const content = question.querySelector<HTMLElement>('.question-txt, .chat-list__message-main') ?? question;
   return content.textContent?.trim() ?? '';
+}
+
+function triggerSubmit(input: HTMLElement): void {
+  const sendBtn = findSendButton();
+  if (sendBtn) {
+    sendBtn.click();
+    return;
+  }
+  input.focus();
+  const key = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
+  input.dispatchEvent(new KeyboardEvent('keydown', key));
+  input.dispatchEvent(new KeyboardEvent('keyup', key));
 }
 
 async function monitorResponse(operationId: string, generation: number, baselineCount: number): Promise<void> {
@@ -104,7 +229,7 @@ async function monitorResponse(operationId: string, generation: number, baseline
   let sawGeneration = false;
   while (generation === monitorAbort && Date.now() - startedAt < PROVIDER_MONITOR_MAX_MS) {
     noteMonitorActivity(operationId);
-    const generationActive = Boolean(findCancelButton());
+    const generationActive = Boolean(findCancelButton()) || answerStatusBusy();
     sawGeneration ||= generationActive;
     const count = responseCount();
     if (!started && count <= baselineCount) { await waitForDomMutation(); continue; }
@@ -120,9 +245,11 @@ async function monitorResponse(operationId: string, generation: number, baseline
       lastChangeAt = Date.now();
       emitProviderEvent({ type: 'PROVIDER_RESPONSE_DELTA', provider: PROVIDER, operationId, text });
     } else if (started && text === last) {
+      const explicitComplete = responseLooksComplete();
       if (responseCompletionReady({
         lastChangeAt,
-        generationActive,
+        explicitComplete,
+        generationActive: !explicitComplete && generationActive,
         observedGenerationComplete: sawGeneration && !generationActive,
         visibleFallbackMs: 8000,
         hiddenFallbackMs: 12000
@@ -139,7 +266,7 @@ async function monitorResponse(operationId: string, generation: number, baseline
 
 async function tryFinalize(operationId: string): Promise<boolean> {
   if ((activeOperationId && activeOperationId !== operationId)
-      || !await responseMatchesBaseline(operationId, PROVIDER, responseCount())) return false;
+      || !await responseMatchesBaseline(operationId, PROVIDER, responseCount(), latestAnswer()?.getAttribute('data-message-id') ?? undefined)) return false;
   activeOperationId = operationId;
   return recoverStableProviderReply({
     operationId,
@@ -147,7 +274,7 @@ async function tryFinalize(operationId: string): Promise<boolean> {
     readSnapshot: () => ({
       owned: activeOperationId === operationId,
       text: readResponse(),
-      generating: Boolean(findCancelButton())
+      generating: !responseLooksComplete() && (Boolean(findCancelButton()) || answerStatusBusy())
     }),
     onFinalized: () => { monitorAbort += 1; activeOperationId = null; }
   });
@@ -160,34 +287,40 @@ async function send(payload: ComposerPayload, operationId: string): Promise<void
   const input = findInput();
   const baselineCount = responseCount();
   const baselineQuestionCount = questionElements().length;
-  await saveResponseBaseline(operationId, PROVIDER, baselineCount);
+  const baselineLastId = latestAnswer()?.getAttribute('data-message-id') ?? undefined;
+  await saveResponseBaseline(operationId, PROVIDER, baselineCount, baselineLastId);
   await uploadAttachments(payload);
   if (activeOperationId !== operationId || generation !== monitorAbort) throw new Error('AI 操作已中断');
-  setTextareaText(input, payload.text);
-  await sleep(300);
+  writeInputText(input, payload.text);
+  await sleep(280);
   if (activeOperationId !== operationId || generation !== monitorAbort) throw new Error('AI 操作已中断');
-  const sendReady = document.querySelector('.enter-icon-container:not(.empty)');
-  if (!(sendReady instanceof HTMLElement) || !visible(sendReady)) throw new Error('智谱清言发送按钮尚未进入可发送状态');
-  sendReady.click();
-  await sleep(80);
-  if ((input.value || '').trim()) {
+  triggerSubmit(input);
+  await sleep(100);
+  if (readInputText(input).trim()) {
     input.focus();
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    const key = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
+    input.dispatchEvent(new KeyboardEvent('keydown', key));
+    input.dispatchEvent(new KeyboardEvent('keyup', key));
   }
   await confirmProviderSubmission(operationId, {
     current: () => activeOperationId === operationId && generation === monitorAbort,
-    submitted: () => questionElements()
-      .slice(baselineQuestionCount)
-      .some((question) => composerTextMatches(questionText(question), payload.text)),
+    submitted: () => {
+      const newQuestions = questionElements().slice(baselineQuestionCount);
+      if (newQuestions.some((q) => composerTextMatches(questionText(q), payload.text))) return true;
+      try {
+        const fresh = findInput();
+        const cleared = !readInputText(fresh).trim();
+        return cleared && (newQuestions.length > 0 || responseCount() > baselineCount || Boolean(findCancelButton()) || answerStatusBusy());
+      } catch {
+        return responseCount() > baselineCount || Boolean(findCancelButton());
+      }
+    },
     retry: () => {
-      const fresh = findInput();
-      if (fresh.value.trim() !== payload.text.trim()) return;
-      const btn = document.querySelector('.enter-icon-container:not(.empty)');
-      if (btn instanceof HTMLElement && visible(btn)) btn.click();
-      const key = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
-      fresh.dispatchEvent(new KeyboardEvent('keydown', key));
-      fresh.dispatchEvent(new KeyboardEvent('keyup', key));
+      try {
+        const fresh = findInput();
+        if (!composerTextMatches(readInputText(fresh), payload.text)) return;
+        triggerSubmit(fresh);
+      } catch { /* ignore */ }
     }
   });
   await confirmResponseBaseline(operationId);

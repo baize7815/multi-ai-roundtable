@@ -1,4 +1,5 @@
 import type { AttachmentPayload, ComposerPayload, ProviderEvent, ProviderId } from '../shared/types';
+import { setPrivateGameCurtain } from './privacy-curtain';
 
 const operationKeepAlive = new Map<string, { port: chrome.runtime.Port; timer: number; releaseLock?: () => void }>();
 const operationPhases = new Map<string, 'sending' | 'unconfirmed' | 'monitoring' | 'completed' | 'error'>();
@@ -10,13 +11,20 @@ const TERMINAL_KEY_PREFIX = 'multiAiRoundtableTerminal:';
 const BASELINE_KEY_PREFIX = 'multiAiRoundtableResponseBaseline:';
 const monitorActivity = new Map<string, number>();
 const monitorResumes = new Map<string, Promise<void>>();
+const lastDeltaSentAt = new Map<string, number>();
+const pendingDeltaFlushes = new Map<string, { timer: ReturnType<typeof setTimeout>; event: ProviderEvent }>();
+const DELTA_THROTTLE_MS = 90;
 let replyAccelerationEnabled = true;
 let pageFramesEnabled = false;
 let lastFrameRenewal = 0;
 
 function controlPageFrames(command: 'start' | 'stop'): void {
   if (!pageFramesEnabled) return;
-  try { document.dispatchEvent(new CustomEvent('__multiAiRoundtableFramesControlV2', { detail: command })); } catch { /* best effort */ }
+  try {
+    const eventName = command === 'start' ? '__multiAiRoundtableFramesStartV2' : '__multiAiRoundtableFramesStopV2';
+    document.dispatchEvent(new Event(eventName));
+    document.dispatchEvent(new CustomEvent('__multiAiRoundtableFramesControlV2', { detail: command }));
+  } catch { /* best effort */ }
 }
 
 interface ResponseBaseline { provider: ProviderId; count: number; url: string; lastKey?: string }
@@ -28,8 +36,9 @@ function sameConversationOriginUpgrade(baselineUrl: string, currentUrl: string, 
     const before = new URL(baselineUrl);
     const after = new URL(currentUrl);
     if (before.origin !== after.origin) return false;
-    const homePaths = ['/', '/app', '/chat'];
-    return (homePaths.includes(before.pathname) || before.pathname.startsWith('/main/')) && after.pathname !== before.pathname;
+    const homePaths = ['/', '/app', '/app/', '/chat', '/chat/', '/agents', '/agents/'];
+    const isHomeEntry = homePaths.includes(before.pathname) || before.pathname.startsWith('/main/');
+    return isHomeEntry && (after.pathname !== before.pathname || after.search !== before.search || after.hash !== before.hash);
   } catch {
     return false;
   }
@@ -37,7 +46,7 @@ function sameConversationOriginUpgrade(baselineUrl: string, currentUrl: string, 
 
 export function noteMonitorActivity(operationId: string): void {
   monitorActivity.set(operationId, Date.now());
-  if (Date.now() - lastFrameRenewal >= 10000) {
+  if (Date.now() - lastFrameRenewal >= 4000) {
     lastFrameRenewal = Date.now();
     controlPageFrames('start');
   }
@@ -138,9 +147,22 @@ function endOperationKeepAlive(operationId?: string): void {
   if (!operationKeepAlive.size) controlPageFrames('stop');
 }
 
+function clearPendingDelta(operationId?: string): void {
+  if (!operationId) return;
+  const pending = pendingDeltaFlushes.get(operationId);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingDeltaFlushes.delete(operationId);
+  }
+  lastDeltaSentAt.delete(operationId);
+}
+
 export function emitProviderEvent(event: ProviderEvent): void {
   if (event.operationId) beginOperationKeepAlive(event.operationId);
-  if (event.operationId && (event.type === 'PROVIDER_RESPONSE_COMPLETED' || event.type === 'PROVIDER_ERROR')) privateGameOperations.delete(event.operationId);
+  if (event.operationId && (event.type === 'PROVIDER_RESPONSE_COMPLETED' || event.type === 'PROVIDER_ERROR')) {
+    clearPendingDelta(event.operationId);
+    privateGameOperations.delete(event.operationId);
+  }
   if (event.operationId && (event.type === 'PROVIDER_RESPONSE_COMPLETED' || event.type === 'PROVIDER_ERROR')) {
     // A successful final answer is stronger evidence than a later send/monitor
     // cancellation error (possible when recovery finalizes the reply first).
@@ -151,6 +173,33 @@ export function emitProviderEvent(event: ProviderEvent): void {
     operationPhases.set(event.operationId, event.type === 'PROVIDER_ERROR' ? 'error' : 'completed');
     terminalEvents.set(event.operationId, event);
     void deliverTerminalEvent(event);
+    return;
+  }
+  if (event.operationId && event.type === 'PROVIDER_RESPONSE_DELTA') {
+    const opId = event.operationId;
+    const now = Date.now();
+    const elapsed = now - (lastDeltaSentAt.get(opId) ?? 0);
+    if (elapsed >= DELTA_THROTTLE_MS) {
+      const queued = pendingDeltaFlushes.get(opId);
+      if (queued) { clearTimeout(queued.timer); pendingDeltaFlushes.delete(opId); }
+      lastDeltaSentAt.set(opId, now);
+      chrome.runtime.sendMessage({ source: 'provider-content', event }).catch(() => undefined);
+      return;
+    }
+    const existing = pendingDeltaFlushes.get(opId);
+    if (existing) {
+      existing.event = event;
+      return;
+    }
+    const delay = Math.max(16, DELTA_THROTTLE_MS - elapsed);
+    const timer = setTimeout(() => {
+      const entry = pendingDeltaFlushes.get(opId);
+      pendingDeltaFlushes.delete(opId);
+      if (!entry || terminalEvents.has(opId)) return;
+      lastDeltaSentAt.set(opId, Date.now());
+      chrome.runtime.sendMessage({ source: 'provider-content', event: entry.event }).catch(() => undefined);
+    }, delay);
+    pendingDeltaFlushes.set(opId, { timer, event });
     return;
   }
   chrome.runtime.sendMessage({ source: 'provider-content', event }).catch(() => undefined);
@@ -364,16 +413,35 @@ export function responseCompletionReady(options: {
   observedGenerationComplete?: boolean;
   visibleFallbackMs?: number;
   hiddenFallbackMs?: number;
+  agentMode?: boolean;
 }): boolean {
   if (options.generationActive) return false;
   const quietFor = Date.now() - options.lastChangeAt;
   // Completion evidence must never depend on whether foreground tab rotation is enabled.
-  if (options.explicitComplete && quietFor >= 1500) return true;
-  if (options.observedGenerationComplete && quietFor >= 2500) return true;
-  const fallbackMs = document.visibilityState === 'hidden'
-    ? (options.hiddenFallbackMs ?? 15000)
-    : (options.visibleFallbackMs ?? 12000);
+  if (options.explicitComplete && quietFor >= (options.agentMode ? 2200 : 1200)) return true;
+  if (options.observedGenerationComplete && quietFor >= (options.agentMode ? 4000 : 2000)) return true;
+  const defaultVisible = options.agentMode ? 35000 : 10000;
+  const defaultHidden = options.agentMode ? 45000 : 12000;
+  const fallbackMs = (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+    ? (options.hiddenFallbackMs ?? defaultHidden)
+    : (options.visibleFallbackMs ?? defaultVisible);
   return quietFor >= fallbackMs;
+}
+
+export async function waitForUploadReady(options: {
+  uploading?: () => boolean;
+  sendReady?: () => boolean;
+  timeoutMs?: number;
+} = {}): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? 12000;
+  const start = Date.now();
+  await sleep(400);
+  while (Date.now() - start < timeoutMs) {
+    const busy = options.uploading?.() ?? false;
+    const ready = options.sendReady ? options.sendReady() : true;
+    if (!busy && ready) return;
+    await sleep(250);
+  }
 }
 
 export function dataUrlToFile(attachment: AttachmentPayload): File {
@@ -516,9 +584,14 @@ export function installProviderHarness(options: ProviderHarnessOptions): void {
   emitProviderEvent({ type: 'PROVIDER_READY', provider: options.provider });
   const listener: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (message, _sender, sendResponse) => {
     if (typeof message?.replyAcceleration === 'boolean') replyAccelerationEnabled = message.replyAcceleration;
+    if (typeof message?.privateGame === 'boolean') {
+      if (message.privateGame) setPrivateGameCurtain(true);
+      else if (!privateGameOperations.size) setPrivateGameCurtain(false);
+    }
     if (typeof message?.pageFramePump === 'boolean') {
       if (pageFramesEnabled && !message.pageFramePump) controlPageFrames('stop');
       pageFramesEnabled = message.pageFramePump;
+      if (pageFramesEnabled) controlPageFrames('start');
     }
     if (message?.type === 'PROVIDER_CONFIG') {
       sendResponse({ success: true });
@@ -536,7 +609,10 @@ export function installProviderHarness(options: ProviderHarnessOptions): void {
     }
     if (message?.type === 'PROVIDER_SEND') {
       const operationId = String(message.operationId ?? crypto.randomUUID());
-      if (message.privateGame === true) privateGameOperations.add(operationId);
+      if (message.privateGame === true) {
+        privateGameOperations.add(operationId);
+        setPrivateGameCurtain(true);
+      }
       if (operationPhases.has(operationId)) {
         checkDomNow();
         sendResponse({ success: true, phase: operationPhases.get(operationId) });
@@ -574,7 +650,10 @@ export function installProviderHarness(options: ProviderHarnessOptions): void {
     }
     if (message?.type === 'PROVIDER_CANCEL') {
       const cancelOpId = message.operationId ? String(message.operationId) : undefined;
-      if (cancelOpId) privateGameOperations.delete(cancelOpId);
+      if (cancelOpId) {
+        clearPendingDelta(cancelOpId);
+        privateGameOperations.delete(cancelOpId);
+      }
       options.cancel(cancelOpId)
         .then(async () => {
           endOperationKeepAlive(cancelOpId);

@@ -3,7 +3,21 @@ import type { ClocktowerGameSession, ClocktowerSetupSettings } from '../game/clo
 import type { UndercoverGameSession, UndercoverSetupSettings } from '../game/undercover/types';
 import type { SoupGameSession, SoupSetupSettings } from '../game/soup/types';
 
-export const PROVIDER_IDS = ['doubao', 'deepseek', 'kimi', 'qwen', 'zhipu', 'gpt', 'gemini', 'grok', 'wenxin', 'minimax'] as const;
+export const PROVIDER_IDS = [
+  'doubao',
+  'deepseek',
+  'kimi',
+  'qwen',
+  'zhipu',
+  'gpt',
+  'gemini',
+  'grok',
+  'wenxin',
+  'minimax',
+  'workbuddy',
+  'qwenwork',
+  'yuanbao'
+] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
 export type ConversationMode = 'qa' | 'roundtable' | 'expert';
@@ -130,6 +144,29 @@ export interface ConversationSession {
   expertInitializedProviders?: ProviderId[];
 }
 
+export type LeaderboardGameType = 'werewolf' | 'clocktower' | 'undercover' | 'soup';
+
+export interface ArchivedLeaderboardParticipant {
+  provider: ProviderId;
+  won: boolean;
+  isDeception: boolean;
+  countSurvival: boolean;
+  survived: boolean;
+}
+
+export interface ArchivedLeaderboardGame {
+  gameId: string;
+  gameType: LeaderboardGameType;
+  endedAt: number;
+  participants: ArchivedLeaderboardParticipant[];
+}
+
+export interface SoupPuzzleHistoryEntry {
+  title: string;
+  gist: string;
+  at: number;
+}
+
 export interface PersistedState {
   activeMode: Mode;
   lastGameMode?: GameSubMode;
@@ -149,6 +186,9 @@ export interface PersistedState {
   soupGames: SoupGameSession[];
   activeSoupGameId?: string;
   soupSetup: SoupSetupSettings;
+  archivedLeaderboardGames?: ArchivedLeaderboardGame[];
+  /** Puzzles already played/authored, so the AI host never repeats itself. */
+  soupPuzzleHistory?: SoupPuzzleHistoryEntry[];
 }
 
 export type ProviderEventType =

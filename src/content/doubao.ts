@@ -1,4 +1,4 @@
-import { isPrivateGameOperation, markProviderSubmissionUnconfirmed, recoverStableProviderReply, noteMonitorActivity, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, releaseProviderWake, requestProviderWake, responseCompletionReady, setContentEditableText, setFileInputFiles, setTextareaText, sleep, visible, waitForDomMutation } from './common';
+import { isPrivateGameOperation, markProviderSubmissionUnconfirmed, recoverStableProviderReply, noteMonitorActivity, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, releaseProviderWake, requestProviderWake, responseCompletionReady, setContentEditableText, setFileInputFiles, setTextareaText, sleep, visible, waitForDomMutation, waitForUploadReady } from './common';
 import type { ComposerPayload } from '../shared/types';
 
 const PROVIDER = 'doubao' as const;
@@ -76,7 +76,7 @@ async function uploadAttachments(input: HTMLElement, payload: ComposerPayload): 
   const fileInput = local ?? fallback;
   if (!(fileInput instanceof HTMLInputElement)) throw new Error('豆包当前页面找不到附件上传入口');
   setFileInputFiles(fileInput, payload.attachments);
-  await sleep(800);
+  await waitForUploadReady({ sendReady: () => Boolean(findSendButton(input)) });
 }
 
 function findSendButton(input: HTMLElement): HTMLElement | null {
@@ -185,6 +185,7 @@ async function waitForSendAck(journal: OperationJournal, generation: number, tim
 async function monitorResponse(journal: OperationJournal, generation: number): Promise<void> {
   const { operationId } = journal;
   let started = Boolean(journal.lastText);
+  let sawGeneration = false;
   let last = journal.lastText ?? '';
   let lastChangeAt = journal.lastChangeAt ?? Date.now();
   const baseline = normalized(journal.baselineText);
@@ -192,6 +193,8 @@ async function monitorResponse(journal: OperationJournal, generation: number): P
 
   while (isCurrent(operationId, generation) && Date.now() - journal.startedAt < PROVIDER_MONITOR_MAX_MS) {
     noteMonitorActivity(operationId);
+    const streaming = responseStillStreaming() || Boolean(findCancelButton());
+    sawGeneration ||= streaming;
     const text = readResponse();
     const current = normalized(text);
     if (!started) {
@@ -210,7 +213,15 @@ async function monitorResponse(journal: OperationJournal, generation: number): P
       lastChangeAt = Date.now();
       emitProviderEvent({ type: 'PROVIDER_RESPONSE_DELTA', provider: PROVIDER, operationId, text });
     } else if (text && text === last) {
-      if (!responseStillStreaming() && Date.now() - lastChangeAt >= 3000 && responseCompletionReady({ lastChangeAt, explicitComplete: responseLooksComplete(), generationActive: Boolean(findCancelButton()), visibleFallbackMs: 12000, hiddenFallbackMs: 20000 })) {
+      const explicitComplete = responseLooksComplete();
+      if (!responseStillStreaming() && Date.now() - lastChangeAt >= 1500 && responseCompletionReady({
+        lastChangeAt,
+        explicitComplete,
+        generationActive: Boolean(findCancelButton()),
+        observedGenerationComplete: sawGeneration && !streaming,
+        visibleFallbackMs: 10000,
+        hiddenFallbackMs: 14000
+      })) {
         emitProviderEvent({ type: 'PROVIDER_RESPONSE_COMPLETED', provider: PROVIDER, operationId, text: last });
         if (activeOperationId === operationId) activeOperationId = null;
         await chrome.storage.local.remove(`${JOURNAL_PREFIX}${operationId}`);

@@ -40,6 +40,7 @@ export function soupStatusLabel(game: SoupGameSession): string {
   if (game.status === 'waiting_human') return '等待你提问/破案';
   const map: Record<SoupGameSession['phase'], string> = {
     setup: '准备中',
+    host_compose: '汤主构思原创谜题中',
     question: `提问推理（${game.questionsAsked}/${game.maxQuestions}）`,
     host_judge: `汤主裁定中（${game.questionsAsked}/${game.maxQuestions}）`,
     final_solve: '最终破案陈述',
@@ -228,10 +229,19 @@ export function renderSoupGameView(
 
   const surfaceCard = document.createElement('div');
   surfaceCard.className = 'soup-surface-card';
-  surfaceCard.innerHTML = `<strong>🥣 汤面《${game.puzzle.title}》</strong><div style="margin-top:4px">${helpers.renderMarkdown(game.puzzle.surface)}</div>`;
+  if (game.puzzle.surface) {
+    const heading = document.createElement('strong');
+    heading.textContent = `🥣 汤面《${game.puzzle.title}》`;
+    const surfaceBody = document.createElement('div');
+    surfaceBody.style.marginTop = '4px';
+    surfaceBody.innerHTML = helpers.renderMarkdown(game.puzzle.surface);
+    surfaceCard.append(heading, surfaceBody);
+  } else {
+    surfaceCard.textContent = '🥣 汤主正在构思一道全新的原创谜题，汤面稍后公布…';
+  }
   dashboard.append(surfaceCard);
 
-  if (godView || game.status === 'ended') {
+  if ((godView || game.status === 'ended') && game.puzzle.truth) {
     const truthCard = document.createElement('div');
     truthCard.className = 'werewolf-role-private';
     truthCard.textContent = `【${game.status === 'ended' ? '汤底揭晓' : '上帝视角 · 汤底真相'}】${game.puzzle.truth}`;
@@ -302,9 +312,11 @@ export function renderSoupGameView(
     thinking.className = 'werewolf-thinking';
     const progress = game.pendingTurn.phase === 'preparing' ? '正在发送'
       : game.pendingTurn.responseStartedAt ? '正在生成' : '等待网页响应';
-    const actorLabel = game.pendingTurn.seat === 0
-      ? `🎩 汤主（${helpers.providerLabel(game.pendingTurn.provider)}）正在比对汤底裁定…`
-      : `${game.pendingTurn.seat}号侦探（${helpers.providerLabel(game.pendingTurn.provider)}）正在推理发问…`;
+    const actorLabel = game.pendingTurn.kind === 'host_compose'
+      ? `🎩 汤主（${helpers.providerLabel(game.pendingTurn.provider)}）正在原创一道全新的海龟汤…`
+      : game.pendingTurn.seat === 0
+        ? `🎩 汤主（${helpers.providerLabel(game.pendingTurn.provider)}）正在比对汤底裁定…`
+        : `${game.pendingTurn.seat}号侦探（${helpers.providerLabel(game.pendingTurn.provider)}）正在推理发问…`;
     thinking.textContent = `${actorLabel} · ${progress}`;
     dashboard.append(thinking);
   }

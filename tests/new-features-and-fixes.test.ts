@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 const storageData: Record<string, unknown> = {};
 
@@ -38,8 +39,8 @@ const [
   { createUndercoverEngine },
   { undercoverViewerEvents },
   { createSoupEngine },
-  { soupViewerEvents },
-  { computeProviderLeaderboard, leaderboardToMarkdown },
+  { soupViewerEvents, parseSoupComposeReply, buildSoupComposePrompt, createSoupGame },
+  { computeProviderLeaderboard, leaderboardToMarkdown, archiveGameForLeaderboard },
   { pendingOwner }
 ] = await Promise.all([
   import('../src/shared/storage'),
@@ -695,6 +696,225 @@ async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 6000, la
     }),
     'soup'
   );
+}
+
+// ---------------------------------------------------------------------------
+// 9. Batch 1 & 2 Fixes: WorkBuddy/QwenWork Providers, Query-Upgrade Baseline,
+//    Archived Leaderboard Persistence on Delete & Default-Collapsed Settings
+// ---------------------------------------------------------------------------
+{
+  // 9A. WorkBuddy, QwenWork & Zhipu Dual-Domain Registry
+  assert.equal(providerById.workbuddy.enabled, true);
+  assert.equal(providerById.workbuddy.category, 'agent');
+  assert.equal(providerById.workbuddy.homeUrl, 'https://www.workbuddy.cn/app');
+  assert.equal(providerById.workbuddy.iconFile, 'workbuddy.svg');
+
+  assert.equal(providerById.qwenwork.enabled, true);
+  assert.equal(providerById.qwenwork.category, 'agent');
+  assert.equal(providerById.qwenwork.homeUrl, 'https://qwenwork.cn/app/');
+  assert.equal(providerById.qwenwork.iconFile, 'qwenwork.svg');
+
+  assert.ok(providerById.zhipu.urlPatterns?.includes('https://original.chatglm.cn/*'), '智谱清言应兼容经典版域名');
+
+  // 9B. Query/Hash First-Turn Route Upgrade (Zhipu ?lang=zh -> ?lang=zh&cid=..., WorkBuddy /app -> /app?id=...)
+  await chrome.storage.local.set({
+    'multiAiRoundtableResponseBaseline:op-zhipu-query': {
+      provider: 'zhipu',
+      count: 0,
+      url: 'https://chatglm.cn/main/alltoolsdetail?lang=zh'
+    },
+    'multiAiRoundtableResponseBaseline:op-wb-query': {
+      provider: 'workbuddy',
+      count: 0,
+      url: 'https://www.workbuddy.cn/app'
+    }
+  });
+  (globalThis as any).location.href = 'https://chatglm.cn/main/alltoolsdetail?lang=zh&cid=68001122';
+  assert.equal(
+    await responseMatchesBaseline('op-zhipu-query', 'zhipu', 1),
+    true,
+    '智谱清言首轮发送后通过 query 参数写入会话 id 时应正常匹配基线'
+  );
+  (globalThis as any).location.href = 'https://www.workbuddy.cn/app?sessionId=wb-001';
+  assert.equal(
+    await responseMatchesBaseline('op-wb-query', 'workbuddy', 1),
+    true,
+    'WorkBuddy 首轮发送后从 /app 附带会话参数时应正常匹配基线'
+  );
+
+  // 9C. Persistent Archived Leaderboard Stats across Game Deletion
+  const archiveTestState = structuredClone(await storage.loadState());
+  const wwArchive = createWerewolfGame({
+    playerCount: 6,
+    providerIds: ['doubao', 'deepseek', 'kimi', 'qwen', 'zhipu', 'gpt'],
+    includeHuman: false,
+    humanSeat: 0,
+    presetId: 'werewolf-v1-6'
+  });
+  wwArchive.status = 'ended';
+  wwArchive.winner = 'wolf';
+  archiveTestState.werewolfGames = [wwArchive];
+
+  const ctArchive = createClocktowerGame({
+    playerCount: 6,
+    providerIds: ['doubao', 'deepseek', 'kimi', 'qwen', 'zhipu', 'gpt'],
+    includeHuman: false,
+    humanSeat: 0,
+    scriptId: 'trouble-brewing',
+    setupMode: 'curated'
+  }, 7);
+  ctArchive.status = 'ended';
+  ctArchive.winner = 'good';
+  archiveTestState.clocktowerGames = [ctArchive];
+
+  for (const g of archiveTestState.undercoverGames) g.pendingTurn = undefined;
+  for (const g of archiveTestState.soupGames) g.pendingTurn = undefined;
+  const beforeDeleteBoard = computeProviderLeaderboard(archiveTestState, 'all');
+  assert.equal(beforeDeleteBoard.totalFinishedGames, 5);
+
+  // Archive before deleting all finished games (mirroring engine.deleteGame)
+  for (const g of archiveTestState.werewolfGames) archiveGameForLeaderboard(archiveTestState, 'werewolf', g);
+  // Even while still present in werewolfGames, deduplication must avoid double-counting!
+  assert.equal(
+    computeProviderLeaderboard(archiveTestState, 'all').totalFinishedGames,
+    5,
+    '归档记录与在线对局并存时必须按 gameId 去重，严禁重复计分'
+  );
+
+  for (const g of archiveTestState.clocktowerGames) archiveGameForLeaderboard(archiveTestState, 'clocktower', g);
+  for (const g of archiveTestState.undercoverGames) archiveGameForLeaderboard(archiveTestState, 'undercover', g);
+  for (const g of archiveTestState.soupGames) archiveGameForLeaderboard(archiveTestState, 'soup', g);
+  archiveTestState.werewolfGames = [];
+  archiveTestState.clocktowerGames = [];
+  archiveTestState.undercoverGames = [];
+  archiveTestState.soupGames = [];
+
+  const afterDeleteBoard = computeProviderLeaderboard(archiveTestState, 'all');
+  assert.deepEqual(
+    afterDeleteBoard,
+    beforeDeleteBoard,
+    '清空历史完赛对局列表后，战绩排行榜的所有场次、胜率与存活率必须 100% 无损保留'
+  );
+
+  // 9D. Settings Accordion Markup: All 6 Mode Sections Default-Collapsed + Global Status Strip
+  const sidepanelHtml = readFileSync('src/sidepanel/index.html', 'utf8');
+  assert.ok(sidepanelHtml.includes('id="globalProviderStatusStrip"'), '设置页应包含全局模型连接状态栏');
+  const accordionTags = [...sidepanelHtml.matchAll(/<details\b[^>]*class="[^"]*settings-accordion[^"]*"[^>]*>/g)].map((m) => m[0]);
+  assert.equal(accordionTags.length, 6, '设置页 6 大模式模型配置应全部采用折叠手风琴结构');
+  for (const tag of accordionTags) {
+    assert.doesNotMatch(tag, /\bopen\b/i, `设置页模式折叠面板默认必须处于折叠状态：${tag}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 10. AI Host Authored Soup Puzzles (汤主现场原创出题)
+// ---------------------------------------------------------------------------
+{
+  const TRUTH_MARK = 'ZZ-SECRET-TRUTH-MARK';
+  const validCompose = [
+    '好的，这是我设计的题目：',
+    '[[TITLE: 雨夜的第三把伞]]',
+    '[[SURFACE: 暴雨夜，三个人挤在一把伞下走了很久，最后只有一个人没有被淋湿。这是怎么回事？]]',
+    `[[TRUTH: 三人是同一家人，妈妈、爸爸和孩子。妈妈把伞几乎全部倾向孩子，爸爸又把外套撑在妈妈头顶，只有孩子完全被保护起来，所以只有孩子没有被淋湿。${TRUTH_MARK}]]`,
+    '[[KEYS: 三人是一家人 | 伞倾向孩子 | 外套遮挡 ]]'
+  ].join('\n');
+
+  // 10A. Parser & prompt contract
+  const parsed = parseSoupComposeReply(validCompose);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.title, '雨夜的第三把伞');
+    assert.ok(parsed.surface.includes('三个人挤在一把伞下'));
+    assert.ok(!parsed.surface.includes(TRUTH_MARK), '汤面不得包含汤底内容');
+    assert.deepEqual(parsed.keyClues, ['三人是一家人', '伞倾向孩子', '外套遮挡']);
+  }
+  assert.equal(parseSoupComposeReply('我想出了一道好题，但是忘了格式').ok, false);
+  assert.equal(parseSoupComposeReply('[[SURFACE: 一句足够长的汤面内容在这里]]').ok, false, '缺少汤底必须判失败');
+  assert.equal(parseSoupComposeReply('[[SURFACE: 短]] [[TRUTH: 也短]]').ok, false, '过短内容必须判失败');
+
+  const aiSetup = {
+    detectiveCount: 2 as const,
+    hostProviderId: 'kimi' as ProviderId,
+    detectiveProviderIds: ['doubao', 'deepseek'] as ProviderId[],
+    includeHuman: false,
+    humanSeat: 0 as const,
+    maxQuestions: 6,
+    puzzleId: 'ai_host',
+    aiPuzzleTheme: '校园',
+    aiPuzzleDifficulty: 'hard' as const
+  };
+  const draft = createSoupGame(aiSetup, 12345, [{ title: '已玩过的怪汤', gist: '某人在电梯里…', at: 1 }]);
+  assert.equal(draft.puzzle.aiGenerated, true);
+  assert.equal(draft.participants[0].providerId, 'kimi', '汤主必须使用设置里选择的模型');
+  const composePrompt = buildSoupComposePrompt(draft);
+  assert.match(composePrompt, /已玩过的怪汤/, '出题提示词必须带上已玩过的题目以避免重复');
+  assert.match(composePrompt, /校园/);
+  assert.match(composePrompt, /\[\[SURFACE:/);
+  assert.match(composePrompt, /半根火柴/, '内置题库标题也应列入禁止重复清单');
+
+  // 10B. Full engine flow with the host composing its own puzzle
+  let aiTab = 2100;
+  const detectivePrompts: string[] = [];
+  let composeMode: 'valid' | 'broken' = 'valid';
+  let composeCalls = 0;
+  const aiSoupEngine = createSoupEngine({
+    createFreshConversation: async (provider) => ({ tabId: ++aiTab, conversationUrl: `https://test.invalid/ai-soup/${provider}/${aiTab}` }),
+    send: async (provider, operationId, payload, tabId, conversationUrl) => {
+      const actualTab = tabId ?? ++aiTab;
+      queueMicrotask(async () => {
+        const snapshot = await storage.loadState();
+        const game = snapshot.soupGames.find((g) => g.pendingTurn?.operationId === operationId);
+        const turn = game?.pendingTurn;
+        let reply = '死者是否被保护着？';
+        if (turn?.kind === 'host_compose') {
+          composeCalls += 1;
+          reply = composeMode === 'valid' ? validCompose : '抱歉我不会按格式输出。';
+        } else if (turn?.kind === 'question' || turn?.kind === 'final_solve') {
+          detectivePrompts.push(payload.text);
+          if (game && game.questionsAsked + 1 >= 2) reply = '一家三口，伞倾向孩子。 [[ACTION:SOLVE]]';
+        } else if (turn?.kind === 'host_judge' || turn?.kind === 'final_judge') {
+          reply = game && game.questionsAsked >= 2 ? '[[VERDICT:SOLVED]] 完全正确' : '[[VERDICT:YES]] 是的';
+        }
+        await aiSoupEngine.handleProviderEvent({ type: 'PROVIDER_RESPONSE_COMPLETED', provider, operationId, text: reply });
+      });
+      return { tabId: actualTab, conversationUrl: conversationUrl ?? `https://test.invalid/ai-soup/${provider}/${actualTab}` };
+    },
+    cancel: async () => undefined,
+    closeTab: async () => undefined
+  });
+
+  const aiGame = await aiSoupEngine.createGame(aiSetup);
+  assert.equal(aiGame.participants[0].providerId, 'kimi');
+  await aiSoupEngine.startGame(aiGame.id);
+  await waitUntil(async () => (await storage.loadState()).soupGames.find((g) => g.id === aiGame.id)?.status === 'ended', 10000, 'ai-authored soup game');
+  const finishedAi = (await storage.loadState());
+  const aiResult = finishedAi.soupGames.find((g) => g.id === aiGame.id)!;
+  assert.equal(composeCalls, 1);
+  assert.equal(aiResult.puzzle.title, '雨夜的第三把伞');
+  assert.equal(aiResult.puzzle.aiGenerated, true);
+  assert.match(aiResult.title, /雨夜的第三把伞/);
+  assert.equal(aiResult.winner, 'detectives');
+  const surfaceEvent = aiResult.events.find((e) => e.type === 'surface')!;
+  assert.equal(surfaceEvent.visibility.type, 'public');
+  assert.ok(!surfaceEvent.content.includes(TRUTH_MARK), '公开汤面事件严禁包含汤底');
+  const truthEvent = aiResult.events.find((e) => e.type === 'truth_reveal')!;
+  assert.equal(truthEvent.visibility.type, 'host', '汤底事件必须仅汤主可见');
+  assert.ok(detectivePrompts.length >= 2);
+  assert.ok(detectivePrompts.every((p) => p.includes('三个人挤在一把伞下') && !p.includes(TRUTH_MARK)),
+    '侦探看到的是 AI 出的汤面，且永远看不到汤底');
+  assert.ok((finishedAi.soupPuzzleHistory ?? []).some((h) => h.title === '雨夜的第三把伞'), '出过的题必须写入历史以便下次避开');
+
+  // 10C. Host fails the format twice -> falls back to a built-in puzzle, game still runs
+  composeMode = 'broken';
+  composeCalls = 0;
+  const brokenGame = await aiSoupEngine.createGame(aiSetup);
+  await aiSoupEngine.startGame(brokenGame.id);
+  await waitUntil(async () => (await storage.loadState()).soupGames.find((g) => g.id === brokenGame.id)?.status === 'ended', 10000, 'fallback soup game');
+  const brokenResult = (await storage.loadState()).soupGames.find((g) => g.id === brokenGame.id)!;
+  assert.equal(composeCalls, 2, '出题格式错误应重试一次后再兜底');
+  assert.ok(brokenResult.puzzle.surface.length > 0, '兜底后必须有可玩的汤面');
+  assert.ok(!brokenResult.puzzle.aiGenerated);
+  assert.ok(brokenResult.events.some((e) => e.type === 'notice' && /改用题库/.test(e.content)));
 }
 
 console.log('new features (directions 1, 3, 4) and bugfix regression tests passed');

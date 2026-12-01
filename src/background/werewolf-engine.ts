@@ -1,4 +1,5 @@
 import { providerById } from '../shared/providers';
+import { archiveGameForLeaderboard } from '../shared/leaderboard';
 import { loadState } from '../shared/storage';
 import type { ComposerPayload, PersistedState, ProviderEvent, ProviderId } from '../shared/types';
 import { parseWerewolfAction, validateWerewolfAction } from '../game/werewolf/actions';
@@ -52,6 +53,8 @@ interface HumanSubmission {
 }
 
 const advanceTails = new Map<string, Promise<void>>();
+const MAX_PARALLEL_DAY_VOTES = 4;
+const MAX_PARALLEL_SETUP_BINDINGS = 3;
 
 function id(prefix: string): string {
   return `${prefix}-${crypto.randomUUID()}`;
@@ -284,10 +287,15 @@ function prepareTurn(game: WerewolfGameSession, spec: TurnSpec, parallel = false
 
 function nextStep(game: WerewolfGameSession): { dispatch?: WerewolfPendingTurn; dispatchMany?: WerewolfPendingTurn[]; waiting?: boolean; changed?: boolean } {
   if (game.status !== 'running') return { waiting: true };
-  // Human ballots are prepared ahead of AI ballots; one AI provider still
-  // executes at a time. Other phases retain the original blocking semantics.
-  if (game.pendingTurn || game.pendingParallelTurns?.length ||
-    (game.pendingHumanAction && !(game.status === 'running' && game.pendingHumanAction.kind === 'vote'))) {
+  // Daytime public voting dispatches up to MAX_PARALLEL_DAY_VOTES AI ballots
+  // concurrently alongside any human ballot; night and speech phases stay serial.
+  const isParallelVotePhase = game.phase === 'day_vote' || game.phase === 'day_tiebreak_vote';
+  if (
+    game.pendingTurn
+    || (!isParallelVotePhase && game.pendingParallelTurns?.length)
+    || (isParallelVotePhase && (game.pendingParallelTurns?.length ?? 0) >= MAX_PARALLEL_DAY_VOTES)
+    || (game.pendingHumanAction && !(game.status === 'running' && game.pendingHumanAction.kind === 'vote'))
+  ) {
     return { waiting: true };
   }
 
@@ -439,64 +447,63 @@ function nextStep(game: WerewolfGameSession): { dispatch?: WerewolfPendingTurn; 
       enterPhase(game, 'day_vote', alive());
       return { changed: true };
     }
-    case 'day_vote': {
-      const unvoted = game.cursor.queue.filter((seat) => !hasPhaseVoteAction(game, seat));
-      const humanSeat = unvoted.find((seat) => playerBySeat(game, seat)?.controller === 'human');
-      if (humanSeat && !game.pendingHumanAction) {
-        const allowedTargets = alive().filter((target) => target !== humanSeat);
-        prepareTurn(game, { seat: humanSeat, kind: 'vote',
-          expectedActions: allowedTargets.length ? ['vote'] : ['pass'], allowedTargets }, true);
-        return { changed: true };
-      }
-      const remaining = unvoted.filter((seat) => seat !== game.pendingHumanAction?.seat);
-      if (remaining.length) {
-        const seat = remaining[0];
-        const allowedTargets = alive().filter((target) => target !== seat);
-        const result = prepareTurn(game, {
-          seat, kind: 'vote',
-          expectedActions: allowedTargets.length ? ['vote'] : ['pass'],
-          allowedTargets
-        });
-        return result.type === 'ai' ? { dispatch: result.pending, changed: true } : { waiting: true, changed: true };
-      }
-      if (game.pendingHumanAction) return { waiting: true };
-      const result = uniqueHighestTarget(game.dayState.votes);
-      addGameEvent(game, 'vote_result', `白天投票：${tallyText(game.dayState.votes)}。${result.target ? `${result.target}号最高票。` : result.tied.length ? `平票：${result.tied.join('、')}号。` : '无人形成有效票。'}`, { type: 'public' }, undefined, { day: game.day });
-      if (result.target) {
-        game.dayState.exiledSeat = result.target;
-        enterPhase(game, 'exile_resolution');
-      } else if (result.tied.length) {
-        game.dayState.runoffCandidates = result.tied;
-        game.dayState.runoffVotes = {};
-        enterPhase(game, 'day_tiebreak_vote', alive());
-        game.cursor.runoffCandidates = result.tied;
-      } else {
-        game.dayState.exiledSeat = undefined;
-        enterPhase(game, 'exile_resolution');
-      }
-      return { changed: true };
-    }
+    case 'day_vote':
     case 'day_tiebreak_vote': {
+      const isRunoff = game.phase === 'day_tiebreak_vote';
       const unvoted = game.cursor.queue.filter((seat) => !hasPhaseVoteAction(game, seat));
+      let humanPrepared = false;
       const humanSeat = unvoted.find((seat) => playerBySeat(game, seat)?.controller === 'human');
       if (humanSeat && !game.pendingHumanAction) {
-        const allowedTargets = (game.cursor.runoffCandidates ?? []).filter((target) => target !== humanSeat);
-        prepareTurn(game, { seat: humanSeat, kind: 'vote',
-          expectedActions: allowedTargets.length ? ['vote'] : ['pass'], allowedTargets }, true);
-        return { changed: true };
-      }
-      const remaining = unvoted.filter((seat) => seat !== game.pendingHumanAction?.seat);
-      if (remaining.length) {
-        const seat = remaining[0];
-        const allowedTargets = (game.cursor.runoffCandidates ?? []).filter((target) => target !== seat);
-        const result = prepareTurn(game, {
-          seat, kind: 'vote',
+        const allowedTargets = isRunoff
+          ? (game.cursor.runoffCandidates ?? []).filter((target) => target !== humanSeat)
+          : alive().filter((target) => target !== humanSeat);
+        prepareTurn(game, {
+          seat: humanSeat,
+          kind: 'vote',
           expectedActions: allowedTargets.length ? ['vote'] : ['pass'],
           allowedTargets
-        });
-        return result.type === 'ai' ? { dispatch: result.pending, changed: true } : { waiting: true, changed: true };
+        }, true);
+        humanPrepared = true;
       }
-      if (game.pendingHumanAction) return { waiting: true };
+      const inFlightSeats = new Set(allPendingTurns(game).map((turn) => turn.seat));
+      const candidates = unvoted.filter((seat) => seat !== game.pendingHumanAction?.seat && !inFlightSeats.has(seat));
+      const availableSlots = Math.max(0, MAX_PARALLEL_DAY_VOTES - (game.pendingParallelTurns?.length ?? 0));
+      const batch: WerewolfPendingTurn[] = [];
+      for (const seat of candidates.slice(0, availableSlots)) {
+        const allowedTargets = isRunoff
+          ? (game.cursor.runoffCandidates ?? []).filter((target) => target !== seat)
+          : alive().filter((target) => target !== seat);
+        const result = prepareTurn(game, {
+          seat,
+          kind: 'vote',
+          expectedActions: allowedTargets.length ? ['vote'] : ['pass'],
+          allowedTargets
+        }, true);
+        if (result.type === 'ai') batch.push(structuredClone(result.pending));
+      }
+      if (batch.length) {
+        return { dispatchMany: batch, changed: true };
+      }
+      if (allPendingTurns(game).length > 0 || game.pendingHumanAction) {
+        return { waiting: true, changed: humanPrepared };
+      }
+      if (!isRunoff) {
+        const result = uniqueHighestTarget(game.dayState.votes);
+        addGameEvent(game, 'vote_result', `白天投票：${tallyText(game.dayState.votes)}。${result.target ? `${result.target}号最高票。` : result.tied.length ? `平票：${result.tied.join('、')}号。` : '无人形成有效票。'}`, { type: 'public' }, undefined, { day: game.day });
+        if (result.target) {
+          game.dayState.exiledSeat = result.target;
+          enterPhase(game, 'exile_resolution');
+        } else if (result.tied.length) {
+          game.dayState.runoffCandidates = result.tied;
+          game.dayState.runoffVotes = {};
+          enterPhase(game, 'day_tiebreak_vote', alive());
+          game.cursor.runoffCandidates = result.tied;
+        } else {
+          game.dayState.exiledSeat = undefined;
+          enterPhase(game, 'exile_resolution');
+        }
+        return { changed: true };
+      }
       const result = uniqueHighestTarget(game.dayState.runoffVotes);
       game.dayState.exiledSeat = result.target;
       addGameEvent(game, 'vote_result', `平票重投：${tallyText(game.dayState.runoffVotes)}。${result.target ? `${result.target}号被放逐。` : '仍然平票，本日无人被放逐。'}`, { type: 'public' }, undefined, { day: game.day, runoff: true });
@@ -564,10 +571,30 @@ export function createWerewolfEngine(bridge: WerewolfProviderBridge) {
     const game = gameById(snapshot, gameId);
     const aiPlayers = game.players.filter((player) => player.controller === 'ai' && player.providerId);
     const created: Array<readonly [string, { provider: ProviderId; tabId: number; conversationUrl?: string }]> = [];
-    for (const player of aiPlayers) {
-      const old = game.bindings[player.id];
-      const binding = await bridge.createFreshConversation(player.providerId!, old?.tabId);
-      created.push([player.id, { provider: player.providerId!, tabId: binding.tabId, conversationUrl: binding.conversationUrl }] as const);
+    const freshTabIds: number[] = [];
+    let nextIndex = 0;
+    let firstError: unknown;
+    const workerCount = Math.min(MAX_PARALLEL_SETUP_BINDINGS, aiPlayers.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (nextIndex < aiPlayers.length && !firstError) {
+        const player = aiPlayers[nextIndex++];
+        if (!player?.providerId) continue;
+        const old = game.bindings[player.id];
+        try {
+          const binding = await bridge.createFreshConversation(player.providerId, old?.tabId);
+          if (binding.tabId !== old?.tabId) freshTabIds.push(binding.tabId);
+          created.push([player.id, { provider: player.providerId, tabId: binding.tabId, conversationUrl: binding.conversationUrl }] as const);
+        } catch (error) {
+          firstError ??= error;
+          break;
+        }
+      }
+    }));
+    if (firstError) {
+      if (typeof bridge.closeTab === 'function' && freshTabIds.length) {
+        await Promise.allSettled(freshTabIds.map((tabId) => bridge.closeTab(tabId)));
+      }
+      throw firstError;
     }
     await mutatePersistedState((state) => {
       const current = gameById(state, gameId);
@@ -612,8 +639,8 @@ export function createWerewolfEngine(bridge: WerewolfProviderBridge) {
     if (game.status !== 'running' || !findPendingTurn(game, pending.operationId)) return;
     const player = game.players.find((item) => item.id === pending.playerId);
     const binding = game.bindings[pending.playerId];
-    if (!player?.providerId || !binding) throw new Error('狼人杀玩家网页会话尚未绑定');
     try {
+      if (!player?.providerId || !binding) throw new Error('狼人杀玩家网页会话尚未绑定');
       const actual = await bridge.send(player.providerId, pending.operationId, { text: pending.prompt, attachments: [] }, binding.tabId, binding.conversationUrl);
       await mutatePersistedState((next) => {
         const current = gameById(next, gameId);
@@ -633,6 +660,7 @@ export function createWerewolfEngine(bridge: WerewolfProviderBridge) {
         removePendingTurn(current, pending.operationId);
         if (pending.kind === 'vote') {
           applyMachineAction(current, pending, { displayText: '', actionType: 'pass' });
+          addGameEvent(current, 'notice', `${pending.seat}号响应异常，本轮投票按弃票处理。`, { type: 'public' }, pending.seat, { day: current.day });
           finishNormalTurn(current, pending);
           continueVoting = true;
           current.updatedAt = Date.now();
@@ -651,7 +679,9 @@ export function createWerewolfEngine(bridge: WerewolfProviderBridge) {
     const prepared = await mutatePersistedState((state) => {
       const game = gameById(state, gameId);
       if (game.status !== 'running' || game.phaseId !== previous.phaseId) return undefined;
-      if (game.pendingTurn) return undefined;
+      const isParallelVote = previous.kind === 'vote' && (game.phase === 'day_vote' || game.phase === 'day_tiebreak_vote');
+      if (!isParallelVote && game.pendingTurn) return undefined;
+      if (isParallelVote && (hasPhaseVoteAction(game, previous.seat) || allPendingTurns(game).some((t) => t.seat === previous.seat))) return undefined;
       const result = prepareTurn(game, {
         seat: previous.seat,
         kind: previous.kind,
@@ -659,7 +689,7 @@ export function createWerewolfEngine(bridge: WerewolfProviderBridge) {
         allowedTargets: previous.allowedTargets,
         retryCount: previous.retryCount + 1,
         correction: error
-      });
+      }, isParallelVote);
       return result.type === 'ai' ? structuredClone(result.pending) : undefined;
     });
     notifyGameChanged(gameId);
@@ -670,10 +700,11 @@ export function createWerewolfEngine(bridge: WerewolfProviderBridge) {
     for (let guard = 0; guard < 200; guard += 1) {
       const step = await mutatePersistedState((state) => {
         const game = gameById(state, gameId);
-        const before = `${game.status}|${game.phase}|${game.phaseId}|${game.cursor.index}|${game.cursor.round}|${game.pendingTurn?.operationId ?? ''}|${game.pendingHumanAction?.turnId ?? ''}`;
+        const parallelKey = (g: WerewolfGameSession) => (g.pendingParallelTurns ?? []).map((t) => t.operationId).join(',');
+        const before = `${game.status}|${game.phase}|${game.phaseId}|${game.cursor.index}|${game.cursor.round}|${game.pendingTurn?.operationId ?? ''}|${parallelKey(game)}|${game.pendingHumanAction?.turnId ?? ''}`;
         const result = nextStep(game);
         if (result.changed) game.updatedAt = Date.now();
-        const after = `${game.status}|${game.phase}|${game.phaseId}|${game.cursor.index}|${game.cursor.round}|${game.pendingTurn?.operationId ?? ''}|${game.pendingHumanAction?.turnId ?? ''}`;
+        const after = `${game.status}|${game.phase}|${game.phaseId}|${game.cursor.index}|${game.cursor.round}|${game.pendingTurn?.operationId ?? ''}|${parallelKey(game)}|${game.pendingHumanAction?.turnId ?? ''}`;
         return { result, changed: before !== after || Boolean(result.changed) };
       });
       if (step.changed) notifyGameChanged(gameId);
@@ -773,6 +804,7 @@ export function createWerewolfEngine(bridge: WerewolfProviderBridge) {
         removePendingTurn(current, pending.operationId);
         if (pending.kind === 'vote') {
           applyMachineAction(current, pending, { displayText: '', actionType: 'pass' });
+          addGameEvent(current, 'notice', `${pending.seat}号响应异常，本轮投票按弃票处理。`, { type: 'public' }, pending.seat, { day: current.day });
           finishNormalTurn(current, pending);
           continueVoting = true;
           current.updatedAt = Date.now();
@@ -872,6 +904,7 @@ export function createWerewolfEngine(bridge: WerewolfProviderBridge) {
     const tabIds = await mutatePersistedState((state) => {
       const game = gameById(state, gameId);
       if (game.status === 'running' || game.status === 'waiting_human' || game.pendingTurn || game.pendingParallelTurns?.length) throw new Error('请先中断正在运行的狼人杀对局');
+      archiveGameForLeaderboard(state, 'werewolf', game);
       const tabs = [...new Set(Object.values(game.bindings).map((binding) => binding.tabId))];
       state.werewolfGames = state.werewolfGames.filter((item) => item.id !== gameId);
       if (state.activeWerewolfGameId === gameId) state.activeWerewolfGameId = state.werewolfGames.at(-1)?.id;

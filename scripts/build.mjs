@@ -33,7 +33,10 @@ const entries = {
   'content/grok': 'src/content/grok.ts',
   'content/wenxin': 'src/content/wenxin.ts',
   'content/minimax': 'src/content/minimax.ts',
-  'content/minimax-bootstrap': 'src/content/minimax-bootstrap.ts'
+  'content/minimax-bootstrap': 'src/content/minimax-bootstrap.ts',
+  'content/workbuddy': 'src/content/workbuddy.ts',
+  'content/qwenwork': 'src/content/qwenwork.ts',
+  'content/yuanbao': 'src/content/yuanbao.ts'
 };
 
 async function copyStatic() {

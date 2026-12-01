@@ -12,10 +12,13 @@ function install(): void {
   const frames = new Map<number, { callback: FrameRequestCallback; timer?: number }>();
   let active = false;
   let expiresAt = 0;
+  let hotUntil = 0;
   let expiryTimer: number | undefined;
   let descriptors: Array<[string, PropertyDescriptor | undefined]> = [];
 
   const hidden = () => Boolean(hiddenGetter?.call(document));
+  const frameIntervalMs = () => (Date.now() < hotUntil ? 75 : 160);
+
   const run = (id: number, timestamp: number) => {
     const frame = frames.get(id);
     if (!frame) return;
@@ -32,11 +35,12 @@ function install(): void {
       if (!active) return;
       if (Date.now() >= expiresAt) { stop(); return; }
       if (hidden()) run(id, performance.now());
-    }, 350);
+    }, frameIntervalMs());
   };
   const stop = () => {
     if (!active) return;
     active = false;
+    hotUntil = 0;
     if (expiryTimer !== undefined) window.clearTimeout(expiryTimer);
     expiryTimer = undefined;
     for (const frame of frames.values()) {
@@ -56,19 +60,30 @@ function install(): void {
   };
   const check = () => {
     if (!active || !hidden()) return;
+    hotUntil = Math.max(hotUntil, Date.now() + 8000);
     let burst = 0;
     const flush = () => {
       if (!active || !hidden() || Date.now() >= expiresAt) return;
       for (const id of [...frames.keys()]) {
         try { run(id, performance.now()); } catch (error) { console.error(error); }
       }
-      // Bounded burst: do not keep a background timer alive without queued frames.
-      if (++burst < 4 && frames.size > 0) window.setTimeout(flush, 40);
+      // Bounded multi-frame burst: drain typewriter & virtual-list queues fast.
+      if (++burst < 6 && frames.size > 0) {
+        if (burst <= 2 && typeof MessageChannel === 'function') {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = () => flush();
+          channel.port2.postMessage(0);
+        } else {
+          window.setTimeout(flush, 32);
+        }
+      }
     };
     flush();
   };
   const renew = () => {
-    expiresAt = Date.now() + 45000;
+    const now = Date.now();
+    expiresAt = now + 45000;
+    hotUntil = now + 12000;
     if (!active) {
       active = true;
       for (const [name, descriptor] of [
@@ -103,6 +118,9 @@ function install(): void {
     cancelNative(id);
   };
   scope[key] = { renew, check, stop };
+  // Dedicated detail-free event names cross Chromium's ISOLATED -> MAIN world boundary reliably.
+  document.addEventListener('__multiAiRoundtableFramesStartV2', () => { renew(); check(); });
+  document.addEventListener('__multiAiRoundtableFramesStopV2', () => stop());
   document.addEventListener('__multiAiRoundtableFramesControlV2', (event) => {
     const command = (event as CustomEvent<string>).detail;
     if (command === 'start') { renew(); check(); }

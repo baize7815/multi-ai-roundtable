@@ -1,4 +1,4 @@
-import { recoverStableProviderReply, responseMatchesBaseline, saveResponseBaseline, confirmResponseBaseline, restoreResponseBaseline, noteMonitorActivity, composerTextMatches, confirmProviderSubmission, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, responseCompletionReady, setContentEditableText, setFileInputFiles, sleep, visible, waitForDomMutation } from './common';
+import { recoverStableProviderReply, responseMatchesBaseline, saveResponseBaseline, confirmResponseBaseline, restoreResponseBaseline, noteMonitorActivity, composerTextMatches, confirmProviderSubmission, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, responseCompletionReady, setContentEditableText, setFileInputFiles, sleep, visible, waitForDomMutation, waitForUploadReady } from './common';
 import type { ComposerPayload } from '../shared/types';
 
 const PROVIDER = 'grok' as const;
@@ -16,7 +16,7 @@ async function uploadAttachments(payload: ComposerPayload): Promise<void> {
   const input = [...document.querySelectorAll('input[type="file"][multiple]')].find((item): item is HTMLInputElement => item instanceof HTMLInputElement);
   if (!input) throw new Error('Grok 当前页面找不到附件上传入口');
   setFileInputFiles(input, payload.attachments);
-  await sleep(700);
+  await waitForUploadReady();
 }
 
 function assistantElements(): HTMLElement[] {
@@ -52,6 +52,13 @@ function findCancelButton(): HTMLElement | null {
   return ([...document.querySelectorAll('button')].filter(visible) as HTMLElement[]).find((button) => /stop|停止/i.test(`${button.getAttribute('aria-label') ?? ''} ${button.textContent ?? ''}`)) ?? null;
 }
 
+function responseLooksComplete(): boolean {
+  const item = latestAssistant();
+  if (!item || generationActive()) return false;
+  const turn = item.closest('article, [data-testid*="message"]') ?? item.parentElement;
+  return Boolean(turn?.querySelector('button[aria-label*="Copy" i], button[aria-label*="复制"], button[aria-label*="Regenerate" i]'));
+}
+
 async function monitorResponse(operationId: string, generation: number, baselineCount: number): Promise<void> {
   let started = false;
   let sawGeneration = false;
@@ -76,7 +83,14 @@ async function monitorResponse(operationId: string, generation: number, baseline
       lastChangeAt = Date.now();
       emitProviderEvent({ type: 'PROVIDER_RESPONSE_DELTA', provider: PROVIDER, operationId, text });
     } else if (started && text === last) {
-      if (responseCompletionReady({ lastChangeAt, generationActive: generating, observedGenerationComplete: sawGeneration && !generating, visibleFallbackMs: 12000, hiddenFallbackMs: 20000 })) {
+      if (responseCompletionReady({
+        lastChangeAt,
+        explicitComplete: responseLooksComplete(),
+        generationActive: generating,
+        observedGenerationComplete: sawGeneration && !generating,
+        visibleFallbackMs: 10000,
+        hiddenFallbackMs: 14000
+      })) {
         emitProviderEvent({ type: 'PROVIDER_RESPONSE_COMPLETED', provider: PROVIDER, operationId, text: last });
         if (activeOperationId === operationId) activeOperationId = null;
         return;

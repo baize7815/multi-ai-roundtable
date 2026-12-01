@@ -1,7 +1,17 @@
 import { PROVIDERS, providerById } from './providers';
-import type { PersistedState, ProviderId } from './types';
+import type {
+  ArchivedLeaderboardGame,
+  ArchivedLeaderboardParticipant,
+  LeaderboardGameType,
+  PersistedState,
+  ProviderId
+} from './types';
+import type { WerewolfGameSession } from '../game/werewolf/types';
+import type { ClocktowerGameSession } from '../game/clocktower/types';
+import type { UndercoverGameSession } from '../game/undercover/types';
+import type { SoupGameSession } from '../game/soup/types';
 
-export type LeaderboardGameFilter = 'all' | 'werewolf' | 'clocktower' | 'undercover' | 'soup';
+export type LeaderboardGameFilter = 'all' | LeaderboardGameType;
 
 export interface ProviderLeaderboardEntry {
   provider: ProviderId;
@@ -15,7 +25,7 @@ export interface ProviderLeaderboardEntry {
   deductionWins: number;
   survived: number;
   survivalTotal: number;
-  byGame: Record<'werewolf' | 'clocktower' | 'undercover' | 'soup', { played: number; wins: number }>;
+  byGame: Record<LeaderboardGameType, { played: number; wins: number }>;
 }
 
 export interface LeaderboardSummary {
@@ -23,6 +33,8 @@ export interface LeaderboardSummary {
   totalFinishedGames: number;
   entries: ProviderLeaderboardEntry[];
 }
+
+const MAX_ARCHIVED_LEADERBOARD_GAMES = 2000;
 
 function emptyEntry(provider: ProviderId): ProviderLeaderboardEntry {
   return {
@@ -46,91 +58,187 @@ function emptyEntry(provider: ProviderId): ProviderLeaderboardEntry {
   };
 }
 
+export function extractArchivedLeaderboardGame(
+  gameType: 'werewolf',
+  game: WerewolfGameSession
+): ArchivedLeaderboardGame | undefined;
+export function extractArchivedLeaderboardGame(
+  gameType: 'clocktower',
+  game: ClocktowerGameSession
+): ArchivedLeaderboardGame | undefined;
+export function extractArchivedLeaderboardGame(
+  gameType: 'undercover',
+  game: UndercoverGameSession
+): ArchivedLeaderboardGame | undefined;
+export function extractArchivedLeaderboardGame(
+  gameType: 'soup',
+  game: SoupGameSession
+): ArchivedLeaderboardGame | undefined;
+export function extractArchivedLeaderboardGame(
+  gameType: LeaderboardGameType,
+  game: WerewolfGameSession | ClocktowerGameSession | UndercoverGameSession | SoupGameSession
+): ArchivedLeaderboardGame | undefined {
+  if (game.status !== 'ended' || !game.winner) return undefined;
+  const participants: ArchivedLeaderboardParticipant[] = [];
+
+  if (gameType === 'werewolf') {
+    const ww = game as WerewolfGameSession;
+    for (const player of ww.players) {
+      if (player.controller !== 'ai' || !player.providerId) continue;
+      participants.push({
+        provider: player.providerId,
+        won: player.faction === ww.winner,
+        isDeception: player.faction === 'wolf',
+        countSurvival: true,
+        survived: player.lifeState === 'alive'
+      });
+    }
+  } else if (gameType === 'clocktower') {
+    const ct = game as ClocktowerGameSession;
+    for (const player of ct.players) {
+      if (player.controller !== 'ai' || !player.providerId) continue;
+      participants.push({
+        provider: player.providerId,
+        won: player.alignment === ct.winner,
+        isDeception: player.alignment === 'evil',
+        countSurvival: true,
+        survived: player.alive
+      });
+    }
+  } else if (gameType === 'undercover') {
+    const uc = game as UndercoverGameSession;
+    for (const player of uc.players) {
+      if (player.controller !== 'ai' || !player.providerId) continue;
+      participants.push({
+        provider: player.providerId,
+        won: player.role === uc.winner,
+        isDeception: player.role === 'undercover',
+        countSurvival: true,
+        survived: player.alive
+      });
+    }
+  } else if (gameType === 'soup') {
+    const sp = game as SoupGameSession;
+    for (const participant of sp.participants) {
+      if (participant.controller !== 'ai' || !participant.providerId) continue;
+      const isHost = participant.role === 'host';
+      participants.push({
+        provider: participant.providerId,
+        won: (isHost && sp.winner === 'host') || (!isHost && sp.winner === 'detectives'),
+        isDeception: isHost,
+        countSurvival: false,
+        survived: false
+      });
+    }
+  }
+
+  return {
+    gameId: game.id,
+    gameType,
+    endedAt: game.endedAt ?? game.updatedAt ?? Date.now(),
+    participants
+  };
+}
+
+export function archiveGameForLeaderboard(
+  state: PersistedState,
+  gameType: 'werewolf',
+  game: WerewolfGameSession
+): void;
+export function archiveGameForLeaderboard(
+  state: PersistedState,
+  gameType: 'clocktower',
+  game: ClocktowerGameSession
+): void;
+export function archiveGameForLeaderboard(
+  state: PersistedState,
+  gameType: 'undercover',
+  game: UndercoverGameSession
+): void;
+export function archiveGameForLeaderboard(
+  state: PersistedState,
+  gameType: 'soup',
+  game: SoupGameSession
+): void;
+export function archiveGameForLeaderboard(
+  state: PersistedState,
+  gameType: LeaderboardGameType,
+  game: WerewolfGameSession | ClocktowerGameSession | UndercoverGameSession | SoupGameSession
+): void {
+  const archived = extractArchivedLeaderboardGame(gameType as 'werewolf', game as WerewolfGameSession);
+  if (!archived) return;
+  state.archivedLeaderboardGames ??= [];
+  if (state.archivedLeaderboardGames.some((item) => item.gameId === archived.gameId)) return;
+  state.archivedLeaderboardGames.push(archived);
+  if (state.archivedLeaderboardGames.length > MAX_ARCHIVED_LEADERBOARD_GAMES) {
+    state.archivedLeaderboardGames = state.archivedLeaderboardGames.slice(-MAX_ARCHIVED_LEADERBOARD_GAMES);
+  }
+}
+
+function applyParticipantRecord(
+  map: Map<ProviderId, ProviderLeaderboardEntry>,
+  gameType: LeaderboardGameType,
+  participant: ArchivedLeaderboardParticipant
+): void {
+  const entry = map.get(participant.provider);
+  if (!entry) return;
+  entry.played += 1;
+  entry.byGame[gameType].played += 1;
+  if (participant.won) {
+    entry.wins += 1;
+    entry.byGame[gameType].wins += 1;
+  }
+  if (participant.isDeception) {
+    entry.deceptionPlayed += 1;
+    if (participant.won) entry.deceptionWins += 1;
+  } else {
+    entry.deductionPlayed += 1;
+    if (participant.won) entry.deductionWins += 1;
+  }
+  if (participant.countSurvival) {
+    entry.survivalTotal += 1;
+    if (participant.survived) entry.survived += 1;
+  }
+}
+
 export function computeProviderLeaderboard(state: PersistedState, filter: LeaderboardGameFilter = 'all'): LeaderboardSummary {
   const map = new Map<ProviderId, ProviderLeaderboardEntry>();
   for (const p of PROVIDERS) map.set(p.id, emptyEntry(p.id));
   let totalFinishedGames = 0;
+  const seenGameIds = new Set<string>();
+
+  const recordSnapshot = (snapshot: ArchivedLeaderboardGame | undefined) => {
+    if (!snapshot || seenGameIds.has(snapshot.gameId)) return;
+    if (filter !== 'all' && snapshot.gameType !== filter) return;
+    seenGameIds.add(snapshot.gameId);
+    totalFinishedGames += 1;
+    for (const participant of snapshot.participants) {
+      applyParticipantRecord(map, snapshot.gameType, participant);
+    }
+  };
 
   if (filter === 'all' || filter === 'werewolf') {
     for (const game of state.werewolfGames ?? []) {
-      if (game.status !== 'ended' || !game.winner) continue;
-      totalFinishedGames += 1;
-      for (const player of game.players) {
-        if (player.controller !== 'ai' || !player.providerId) continue;
-        const entry = map.get(player.providerId);
-        if (!entry) continue;
-        const won = player.faction === game.winner;
-        const isDeception = player.faction === 'wolf';
-        entry.played += 1;
-        entry.byGame.werewolf.played += 1;
-        if (won) { entry.wins += 1; entry.byGame.werewolf.wins += 1; }
-        if (isDeception) { entry.deceptionPlayed += 1; if (won) entry.deceptionWins += 1; }
-        else { entry.deductionPlayed += 1; if (won) entry.deductionWins += 1; }
-        entry.survivalTotal += 1;
-        if (player.lifeState === 'alive') entry.survived += 1;
-      }
+      recordSnapshot(extractArchivedLeaderboardGame('werewolf', game));
     }
   }
-
   if (filter === 'all' || filter === 'clocktower') {
     for (const game of state.clocktowerGames ?? []) {
-      if (game.status !== 'ended' || !game.winner) continue;
-      totalFinishedGames += 1;
-      for (const player of game.players) {
-        if (player.controller !== 'ai' || !player.providerId) continue;
-        const entry = map.get(player.providerId);
-        if (!entry) continue;
-        const won = player.alignment === game.winner;
-        const isDeception = player.alignment === 'evil';
-        entry.played += 1;
-        entry.byGame.clocktower.played += 1;
-        if (won) { entry.wins += 1; entry.byGame.clocktower.wins += 1; }
-        if (isDeception) { entry.deceptionPlayed += 1; if (won) entry.deceptionWins += 1; }
-        else { entry.deductionPlayed += 1; if (won) entry.deductionWins += 1; }
-        entry.survivalTotal += 1;
-        if (player.alive) entry.survived += 1;
-      }
+      recordSnapshot(extractArchivedLeaderboardGame('clocktower', game));
     }
   }
-
   if (filter === 'all' || filter === 'undercover') {
     for (const game of state.undercoverGames ?? []) {
-      if (game.status !== 'ended' || !game.winner) continue;
-      totalFinishedGames += 1;
-      for (const player of game.players) {
-        if (player.controller !== 'ai' || !player.providerId) continue;
-        const entry = map.get(player.providerId);
-        if (!entry) continue;
-        const won = player.role === game.winner;
-        const isDeception = player.role === 'undercover';
-        entry.played += 1;
-        entry.byGame.undercover.played += 1;
-        if (won) { entry.wins += 1; entry.byGame.undercover.wins += 1; }
-        if (isDeception) { entry.deceptionPlayed += 1; if (won) entry.deceptionWins += 1; }
-        else { entry.deductionPlayed += 1; if (won) entry.deductionWins += 1; }
-        entry.survivalTotal += 1;
-        if (player.alive) entry.survived += 1;
-      }
+      recordSnapshot(extractArchivedLeaderboardGame('undercover', game));
     }
   }
-
   if (filter === 'all' || filter === 'soup') {
     for (const game of state.soupGames ?? []) {
-      if (game.status !== 'ended' || !game.winner) continue;
-      totalFinishedGames += 1;
-      for (const participant of game.participants) {
-        if (participant.controller !== 'ai' || !participant.providerId) continue;
-        const entry = map.get(participant.providerId);
-        if (!entry) continue;
-        const isHost = participant.role === 'host';
-        const won = (isHost && game.winner === 'host') || (!isHost && game.winner === 'detectives');
-        entry.played += 1;
-        entry.byGame.soup.played += 1;
-        if (won) { entry.wins += 1; entry.byGame.soup.wins += 1; }
-        if (isHost) { entry.deceptionPlayed += 1; if (won) entry.deceptionWins += 1; }
-        else { entry.deductionPlayed += 1; if (won) entry.deductionWins += 1; }
-      }
+      recordSnapshot(extractArchivedLeaderboardGame('soup', game));
     }
+  }
+  for (const archived of state.archivedLeaderboardGames ?? []) {
+    recordSnapshot(archived);
   }
 
   const entries = [...map.values()]

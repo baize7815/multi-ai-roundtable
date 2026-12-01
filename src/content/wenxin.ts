@@ -171,6 +171,7 @@ function triggerSubmitControl(): boolean {
 
 async function monitorResponse(operationId: string, generation: number, marker: MonitorMarker): Promise<void> {
   let started = false;
+  let sawGeneration = false;
   let last = '';
   let lastChangeAt = Date.now();
   const startedAt = Date.now();
@@ -178,6 +179,8 @@ async function monitorResponse(operationId: string, generation: number, marker: 
   while (generation === monitorAbort && Date.now() - startedAt < PROVIDER_MONITOR_MAX_MS) {
     noteMonitorActivity(operationId);
     const pair = findPair(marker);
+    const generating = generationActive(pair) || Boolean(findCancelButton());
+    sawGeneration ||= generating;
     const text = pair ? readResponse(pair) : '';
     if (!started) {
       if (!pair || !text) {
@@ -198,10 +201,12 @@ async function monitorResponse(operationId: string, generation: number, marker: 
       lastChangeAt = Date.now();
       emitProviderEvent({ type: 'PROVIDER_RESPONSE_DELTA', provider: PROVIDER, operationId, text });
     } else if (text && text === last) {
+      const explicitComplete = Boolean(pair && pairLooksComplete(pair));
       if (responseCompletionReady({
         lastChangeAt,
-        explicitComplete: Boolean(pair && pairLooksComplete(pair)),
-        generationActive: generationActive(pair)
+        explicitComplete,
+        generationActive: !explicitComplete && generating,
+        observedGenerationComplete: sawGeneration && !generating
       })) {
         emitProviderEvent({ type: 'PROVIDER_RESPONSE_COMPLETED', provider: PROVIDER, operationId, text: last });
         if (activeOperationId === operationId) activeOperationId = null;

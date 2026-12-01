@@ -1,5 +1,90 @@
 "use strict";
 (() => {
+  // src/content/privacy-curtain.ts
+  var CURTAIN_ID = "__multiAiRoundtablePrivacyCurtain";
+  var masked = false;
+  var originalTitle;
+  var titleObserver;
+  function ensureCurtainElement() {
+    if (!masked || typeof document === "undefined" || typeof document.createElement !== "function") return;
+    const host = document.documentElement ?? document.body;
+    if (!host) return;
+    if (!document.getElementById(CURTAIN_ID)) {
+      const curtain = document.createElement("div");
+      curtain.id = CURTAIN_ID;
+      curtain.setAttribute("aria-hidden", "true");
+      curtain.style.cssText = [
+        "position:fixed",
+        "inset:0",
+        "z-index:2147483647",
+        "pointer-events:none",
+        "user-select:none",
+        "display:flex",
+        "flex-direction:column",
+        "align-items:center",
+        "justify-content:center",
+        "gap:10px",
+        "padding:24px",
+        "text-align:center",
+        "background:radial-gradient(circle at 50% 38%, #1e293b 0%, #0f172a 78%)",
+        "color:#e2e8f0",
+        'font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif'
+      ].join(";");
+      const badge = document.createElement("div");
+      badge.style.cssText = "font-size:15px;font-weight:700;letter-spacing:0.02em;color:#f8fafc;";
+      badge.textContent = "\u{1F3AD} AI \u63A8\u7406\u5BF9\u5C40\u52A0\u5BC6\u63A8\u6F14\u4E2D";
+      const desc = document.createElement("div");
+      desc.style.cssText = "max-width:300px;font-size:12px;line-height:1.6;color:#94a3b8;";
+      desc.textContent = "\u9632\u5267\u900F\u9690\u79C1\u906E\u7F69\u5DF2\u81EA\u52A8\u5F00\u542F\uFF0C\u5E95\u5C42\u9875\u9762\u6B63\u5E38\u6E32\u67D3\u3002\u8BF7\u5207\u56DE\u6269\u5C55\u4FA7\u8FB9\u680F\u89C2\u6218\u6216\u64CD\u4F5C\uFF0C\u8BF7\u52FF\u5173\u95ED\u6B64\u7A97\u53E3\u3002";
+      curtain.append(badge, desc);
+      host.appendChild(curtain);
+    }
+    const safeTitle = "AI \u6E38\u620F\u540E\u53F0 \xB7 \u9632\u5267\u900F\u4FDD\u62A4\u4E2D";
+    if (typeof document.title === "string" && document.title !== safeTitle) {
+      if (originalTitle === void 0 && document.title) originalTitle = document.title;
+      try {
+        document.title = safeTitle;
+      } catch {
+      }
+    }
+    if (!titleObserver && typeof MutationObserver === "function" && document.head) {
+      titleObserver = new MutationObserver(() => {
+        if (masked && document.title !== safeTitle) {
+          if (originalTitle === void 0 && document.title) originalTitle = document.title;
+          try {
+            document.title = safeTitle;
+          } catch {
+          }
+        }
+      });
+      titleObserver.observe(document.head, { subtree: true, childList: true, characterData: true });
+    }
+  }
+  function setPrivateGameCurtain(enabled) {
+    if (enabled) {
+      masked = true;
+      ensureCurtainElement();
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function" && document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", ensureCurtainElement, { once: true });
+      }
+      return;
+    }
+    if (!masked) return;
+    masked = false;
+    titleObserver?.disconnect();
+    titleObserver = void 0;
+    if (typeof document !== "undefined" && typeof document.getElementById === "function") {
+      document.getElementById(CURTAIN_ID)?.remove();
+      if (originalTitle !== void 0) {
+        try {
+          document.title = originalTitle;
+        } catch {
+        }
+        originalTitle = void 0;
+      }
+    }
+  }
+
   // src/content/common.ts
   var operationKeepAlive = /* @__PURE__ */ new Map();
   var operationPhases = /* @__PURE__ */ new Map();
@@ -11,19 +96,24 @@
   var BASELINE_KEY_PREFIX = "multiAiRoundtableResponseBaseline:";
   var monitorActivity = /* @__PURE__ */ new Map();
   var monitorResumes = /* @__PURE__ */ new Map();
+  var lastDeltaSentAt = /* @__PURE__ */ new Map();
+  var pendingDeltaFlushes = /* @__PURE__ */ new Map();
+  var DELTA_THROTTLE_MS = 90;
   var replyAccelerationEnabled = true;
   var pageFramesEnabled = false;
   var lastFrameRenewal = 0;
   function controlPageFrames(command) {
     if (!pageFramesEnabled) return;
     try {
+      const eventName = command === "start" ? "__multiAiRoundtableFramesStartV2" : "__multiAiRoundtableFramesStopV2";
+      document.dispatchEvent(new Event(eventName));
       document.dispatchEvent(new CustomEvent("__multiAiRoundtableFramesControlV2", { detail: command }));
     } catch {
     }
   }
   function noteMonitorActivity(operationId) {
     monitorActivity.set(operationId, Date.now());
-    if (Date.now() - lastFrameRenewal >= 1e4) {
+    if (Date.now() - lastFrameRenewal >= 4e3) {
       lastFrameRenewal = Date.now();
       controlPageFrames("start");
     }
@@ -78,14 +168,56 @@
     operationKeepAlive.delete(operationId);
     if (!operationKeepAlive.size) controlPageFrames("stop");
   }
+  function clearPendingDelta(operationId) {
+    if (!operationId) return;
+    const pending = pendingDeltaFlushes.get(operationId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingDeltaFlushes.delete(operationId);
+    }
+    lastDeltaSentAt.delete(operationId);
+  }
   function emitProviderEvent(event) {
     if (event.operationId) beginOperationKeepAlive(event.operationId);
-    if (event.operationId && (event.type === "PROVIDER_RESPONSE_COMPLETED" || event.type === "PROVIDER_ERROR")) privateGameOperations.delete(event.operationId);
+    if (event.operationId && (event.type === "PROVIDER_RESPONSE_COMPLETED" || event.type === "PROVIDER_ERROR")) {
+      clearPendingDelta(event.operationId);
+      privateGameOperations.delete(event.operationId);
+    }
     if (event.operationId && (event.type === "PROVIDER_RESPONSE_COMPLETED" || event.type === "PROVIDER_ERROR")) {
       if (event.type === "PROVIDER_ERROR" && (terminalEvents.get(event.operationId)?.type === "PROVIDER_RESPONSE_COMPLETED" || operationPhases.get(event.operationId) === "completed")) return;
       operationPhases.set(event.operationId, event.type === "PROVIDER_ERROR" ? "error" : "completed");
       terminalEvents.set(event.operationId, event);
       void deliverTerminalEvent(event);
+      return;
+    }
+    if (event.operationId && event.type === "PROVIDER_RESPONSE_DELTA") {
+      const opId = event.operationId;
+      const now = Date.now();
+      const elapsed = now - (lastDeltaSentAt.get(opId) ?? 0);
+      if (elapsed >= DELTA_THROTTLE_MS) {
+        const queued = pendingDeltaFlushes.get(opId);
+        if (queued) {
+          clearTimeout(queued.timer);
+          pendingDeltaFlushes.delete(opId);
+        }
+        lastDeltaSentAt.set(opId, now);
+        chrome.runtime.sendMessage({ source: "provider-content", event }).catch(() => void 0);
+        return;
+      }
+      const existing = pendingDeltaFlushes.get(opId);
+      if (existing) {
+        existing.event = event;
+        return;
+      }
+      const delay = Math.max(16, DELTA_THROTTLE_MS - elapsed);
+      const timer = setTimeout(() => {
+        const entry = pendingDeltaFlushes.get(opId);
+        pendingDeltaFlushes.delete(opId);
+        if (!entry || terminalEvents.has(opId)) return;
+        lastDeltaSentAt.set(opId, Date.now());
+        chrome.runtime.sendMessage({ source: "provider-content", event: entry.event }).catch(() => void 0);
+      }, delay);
+      pendingDeltaFlushes.set(opId, { timer, event });
       return;
     }
     chrome.runtime.sendMessage({ source: "provider-content", event }).catch(() => void 0);
@@ -198,10 +330,23 @@
   function responseCompletionReady(options) {
     if (options.generationActive) return false;
     const quietFor = Date.now() - options.lastChangeAt;
-    if (options.explicitComplete && quietFor >= 1500) return true;
-    if (options.observedGenerationComplete && quietFor >= 2500) return true;
-    const fallbackMs = document.visibilityState === "hidden" ? options.hiddenFallbackMs ?? 15e3 : options.visibleFallbackMs ?? 12e3;
+    if (options.explicitComplete && quietFor >= (options.agentMode ? 2200 : 1200)) return true;
+    if (options.observedGenerationComplete && quietFor >= (options.agentMode ? 4e3 : 2e3)) return true;
+    const defaultVisible = options.agentMode ? 35e3 : 1e4;
+    const defaultHidden = options.agentMode ? 45e3 : 12e3;
+    const fallbackMs = typeof document !== "undefined" && document.visibilityState === "hidden" ? options.hiddenFallbackMs ?? defaultHidden : options.visibleFallbackMs ?? defaultVisible;
     return quietFor >= fallbackMs;
+  }
+  async function waitForUploadReady(options = {}) {
+    const timeoutMs = options.timeoutMs ?? 12e3;
+    const start = Date.now();
+    await sleep(400);
+    while (Date.now() - start < timeoutMs) {
+      const busy = options.uploading?.() ?? false;
+      const ready2 = options.sendReady ? options.sendReady() : true;
+      if (!busy && ready2) return;
+      await sleep(250);
+    }
   }
   function dataUrlToFile(attachment) {
     const [head, body] = attachment.dataUrl.split(",", 2);
@@ -329,9 +474,14 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
     emitProviderEvent({ type: "PROVIDER_READY", provider: options.provider });
     const listener = (message, _sender, sendResponse) => {
       if (typeof message?.replyAcceleration === "boolean") replyAccelerationEnabled = message.replyAcceleration;
+      if (typeof message?.privateGame === "boolean") {
+        if (message.privateGame) setPrivateGameCurtain(true);
+        else if (!privateGameOperations.size) setPrivateGameCurtain(false);
+      }
       if (typeof message?.pageFramePump === "boolean") {
         if (pageFramesEnabled && !message.pageFramePump) controlPageFrames("stop");
         pageFramesEnabled = message.pageFramePump;
+        if (pageFramesEnabled) controlPageFrames("start");
       }
       if (message?.type === "PROVIDER_CONFIG") {
         sendResponse({ success: true });
@@ -347,7 +497,10 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
       }
       if (message?.type === "PROVIDER_SEND") {
         const operationId = String(message.operationId ?? crypto.randomUUID());
-        if (message.privateGame === true) privateGameOperations.add(operationId);
+        if (message.privateGame === true) {
+          privateGameOperations.add(operationId);
+          setPrivateGameCurtain(true);
+        }
         if (operationPhases.has(operationId)) {
           checkDomNow();
           sendResponse({ success: true, phase: operationPhases.get(operationId) });
@@ -381,7 +534,10 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
       }
       if (message?.type === "PROVIDER_CANCEL") {
         const cancelOpId = message.operationId ? String(message.operationId) : void 0;
-        if (cancelOpId) privateGameOperations.delete(cancelOpId);
+        if (cancelOpId) {
+          clearPendingDelta(cancelOpId);
+          privateGameOperations.delete(cancelOpId);
+        }
         options.cancel(cancelOpId).then(async () => {
           endOperationKeepAlive(cancelOpId);
           if (cancelOpId) {
@@ -495,7 +651,7 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
     const fileInput = local ?? fallback;
     if (!(fileInput instanceof HTMLInputElement)) throw new Error("\u8C46\u5305\u5F53\u524D\u9875\u9762\u627E\u4E0D\u5230\u9644\u4EF6\u4E0A\u4F20\u5165\u53E3");
     setFileInputFiles(fileInput, payload.attachments);
-    await sleep(800);
+    await waitForUploadReady({ sendReady: () => Boolean(findSendButton(input)) });
   }
   function findSendButton(input) {
     const globalExact = document.querySelector('[data-testid="chat_input_send_button"]');
@@ -585,12 +741,15 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
   async function monitorResponse(journal, generation) {
     const { operationId } = journal;
     let started = Boolean(journal.lastText);
+    let sawGeneration = false;
     let last = journal.lastText ?? "";
     let lastChangeAt = journal.lastChangeAt ?? Date.now();
     const baseline = normalized(journal.baselineText);
     const sent = normalized(journal.sentText);
     while (isCurrent(operationId, generation) && Date.now() - journal.startedAt < PROVIDER_MONITOR_MAX_MS) {
       noteMonitorActivity(operationId);
+      const streaming = responseStillStreaming() || Boolean(findCancelButton());
+      sawGeneration ||= streaming;
       const text = readResponse();
       const current = normalized(text);
       if (!started) {
@@ -609,7 +768,15 @@ ${body.map((row) => `| ${row.join(" | ")} |`).join("\n")}
         lastChangeAt = Date.now();
         emitProviderEvent({ type: "PROVIDER_RESPONSE_DELTA", provider: PROVIDER, operationId, text });
       } else if (text && text === last) {
-        if (!responseStillStreaming() && Date.now() - lastChangeAt >= 3e3 && responseCompletionReady({ lastChangeAt, explicitComplete: responseLooksComplete(), generationActive: Boolean(findCancelButton()), visibleFallbackMs: 12e3, hiddenFallbackMs: 2e4 })) {
+        const explicitComplete = responseLooksComplete();
+        if (!responseStillStreaming() && Date.now() - lastChangeAt >= 1500 && responseCompletionReady({
+          lastChangeAt,
+          explicitComplete,
+          generationActive: Boolean(findCancelButton()),
+          observedGenerationComplete: sawGeneration && !streaming,
+          visibleFallbackMs: 1e4,
+          hiddenFallbackMs: 14e3
+        })) {
           emitProviderEvent({ type: "PROVIDER_RESPONSE_COMPLETED", provider: PROVIDER, operationId, text: last });
           if (activeOperationId === operationId) activeOperationId = null;
           await chrome.storage.local.remove(`${JOURNAL_PREFIX}${operationId}`);

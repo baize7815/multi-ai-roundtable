@@ -1,4 +1,5 @@
 import { providerById } from '../shared/providers';
+import { archiveGameForLeaderboard } from '../shared/leaderboard';
 import { loadState } from '../shared/storage';
 import type { ComposerPayload, PersistedState, ProviderEvent, ProviderId } from '../shared/types';
 import { uniqueHighestTarget } from '../game/werewolf/core';
@@ -530,6 +531,7 @@ export function createUndercoverEngine(bridge: UndercoverProviderBridge) {
     const tabs = await mutatePersistedState((state) => {
       const game = gameById(state, gameId);
       if (game.status === 'running' || game.status === 'waiting_human' || game.pendingTurn) throw new Error('请先中断正在运行的谁是卧底对局');
+      archiveGameForLeaderboard(state, 'undercover', game);
       const ids = [...new Set(Object.values(game.bindings).map((b) => b.tabId))];
       state.undercoverGames = state.undercoverGames.filter((item) => item.id !== gameId);
       if (state.activeUndercoverGameId === gameId) state.activeUndercoverGameId = undefined;

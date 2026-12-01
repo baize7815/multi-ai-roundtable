@@ -1,4 +1,4 @@
-import { recoverStableProviderReply, responseMatchesBaseline, saveResponseBaseline, confirmResponseBaseline, restoreResponseBaseline, noteMonitorActivity, composerTextMatches, confirmProviderSubmission, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, responseCompletionReady, setFileInputFiles, sleep, visible, waitForDomMutation } from './common';
+import { recoverStableProviderReply, responseMatchesBaseline, saveResponseBaseline, confirmResponseBaseline, restoreResponseBaseline, noteMonitorActivity, composerTextMatches, confirmProviderSubmission, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, responseCompletionReady, setFileInputFiles, sleep, visible, waitForDomMutation, waitForUploadReady } from './common';
 import type { AttachmentPayload, ComposerPayload } from '../shared/types';
 
 const PROVIDER = 'gemini' as const;
@@ -43,7 +43,9 @@ async function uploadGroup(attachments: AttachmentPayload[], images: boolean): P
     : inputs.find((item) => !item.accept.includes('image/*'));
   if (!input) throw new Error(`Gemini 当前页面找不到${images ? '图片' : '附件'}上传入口`);
   setFileInputFiles(input, attachments);
-  await sleep(900);
+  await waitForUploadReady({
+    uploading: () => Boolean(document.querySelector('mat-progress-spinner, [aria-label*="Uploading" i]'))
+  });
 }
 
 async function uploadAttachments(payload: ComposerPayload): Promise<void> {
@@ -76,6 +78,13 @@ function findCancelButton(): HTMLElement | null {
   return ([...document.querySelectorAll('button')].filter(visible) as HTMLElement[]).find((button) => /stop response|stop generating|stop|停止/i.test(`${button.getAttribute('aria-label') ?? ''} ${button.textContent ?? ''}`)) ?? null;
 }
 
+function responseLooksComplete(): boolean {
+  const latest = latestResponse();
+  if (!latest || generationActive()) return false;
+  const host = latest.closest('model-response') ?? latest.parentElement;
+  return Boolean(host?.querySelector('button[aria-label*="Copy" i], button[aria-label*="复制"], message-actions button'));
+}
+
 async function monitorResponse(operationId: string, generation: number, baselineCount: number): Promise<void> {
   let started = false;
   let sawGeneration = false;
@@ -100,7 +109,14 @@ async function monitorResponse(operationId: string, generation: number, baseline
       lastChangeAt = Date.now();
       emitProviderEvent({ type: 'PROVIDER_RESPONSE_DELTA', provider: PROVIDER, operationId, text });
     } else if (started && text === last) {
-      if (responseCompletionReady({ lastChangeAt, generationActive: generating, observedGenerationComplete: sawGeneration && !generating, visibleFallbackMs: 12000, hiddenFallbackMs: 20000 })) {
+      if (responseCompletionReady({
+        lastChangeAt,
+        explicitComplete: responseLooksComplete(),
+        generationActive: generating,
+        observedGenerationComplete: sawGeneration && !generating,
+        visibleFallbackMs: 10000,
+        hiddenFallbackMs: 14000
+      })) {
         emitProviderEvent({ type: 'PROVIDER_RESPONSE_COMPLETED', provider: PROVIDER, operationId, text: last });
         if (activeOperationId === operationId) activeOperationId = null;
         return;

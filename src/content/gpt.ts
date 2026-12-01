@@ -1,4 +1,4 @@
-import { recoverStableProviderReply, responseMatchesBaseline, saveResponseBaseline, confirmResponseBaseline, restoreResponseBaseline, noteMonitorActivity, composerTextMatches, confirmProviderSubmission, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, responseCompletionReady, setContentEditableText, setFileInputFiles, sleep, visible, waitForDomMutation } from './common';
+import { recoverStableProviderReply, responseMatchesBaseline, saveResponseBaseline, confirmResponseBaseline, restoreResponseBaseline, noteMonitorActivity, composerTextMatches, confirmProviderSubmission, elementToMarkdown, emitProviderEvent, installProviderHarness, PROVIDER_MONITOR_MAX_MS, responseCompletionReady, setContentEditableText, setFileInputFiles, sleep, visible, waitForDomMutation, waitForUploadReady } from './common';
 import type { ComposerPayload } from '../shared/types';
 
 const PROVIDER = 'gpt' as const;
@@ -17,7 +17,9 @@ async function uploadAttachments(payload: ComposerPayload): Promise<void> {
   const input = inputs.find((item) => item.multiple && (!item.accept || payload.attachments.every((file) => file.kind === 'image' ? item.accept.includes('image') || !item.accept : !item.accept))) ?? inputs.find((item) => item.multiple);
   if (!input) throw new Error('GPT 当前页面找不到附件上传入口');
   setFileInputFiles(input, payload.attachments);
-  await sleep(800);
+  await waitForUploadReady({
+    uploading: () => Boolean(document.querySelector('[aria-label*="Uploading" i], [data-testid*="upload" i][aria-busy="true"]'))
+  });
 }
 
 function assistantElements(): HTMLElement[] {
@@ -57,6 +59,13 @@ function findCancelButton(): HTMLElement | null {
   return ([...document.querySelectorAll('button')].filter(visible) as HTMLElement[]).find((button) => /stop streaming|stop generating|停止生成|停止/i.test(`${button.getAttribute('aria-label') ?? ''} ${button.getAttribute('data-testid') ?? ''} ${button.textContent ?? ''}`)) ?? null;
 }
 
+function responseLooksComplete(): boolean {
+  const item = latestAssistant();
+  if (!item || generationActive()) return false;
+  const turn = item.closest('article, [data-testid^="conversation-turn-"]') ?? item;
+  return Boolean(turn.querySelector('[data-testid="copy-turn-action-button"], button[aria-label*="Copy" i], button[aria-label*="复制"]'));
+}
+
 async function monitorResponse(operationId: string, generation: number, baselineCount: number): Promise<void> {
   let started = false;
   let sawGeneration = false;
@@ -81,7 +90,14 @@ async function monitorResponse(operationId: string, generation: number, baseline
       lastChangeAt = Date.now();
       emitProviderEvent({ type: 'PROVIDER_RESPONSE_DELTA', provider: PROVIDER, operationId, text });
     } else if (started && text === last) {
-      if (responseCompletionReady({ lastChangeAt, generationActive: generating, observedGenerationComplete: sawGeneration && !generating, visibleFallbackMs: 12000, hiddenFallbackMs: 20000 })) {
+      if (responseCompletionReady({
+        lastChangeAt,
+        explicitComplete: responseLooksComplete(),
+        generationActive: generating,
+        observedGenerationComplete: sawGeneration && !generating,
+        visibleFallbackMs: 10000,
+        hiddenFallbackMs: 14000
+      })) {
         emitProviderEvent({ type: 'PROVIDER_RESPONSE_COMPLETED', provider: PROVIDER, operationId, text: last });
         if (activeOperationId === operationId) activeOperationId = null;
         return;

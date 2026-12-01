@@ -65,8 +65,11 @@ export const DEFAULT_STATE: PersistedState = {
     includeHuman: false,
     humanSeat: 0,
     maxQuestions: 8,
-    puzzleId: 'random'
-  }
+    puzzleId: 'ai_host',
+    aiPuzzleDifficulty: 'medium'
+  },
+  archivedLeaderboardGames: [],
+  soupPuzzleHistory: []
 };
 
 export function createConversationSession(mode: ConversationMode): ConversationSession {
@@ -130,6 +133,15 @@ function migrateLegacy(legacy: LegacyState): PersistedState {
   };
 }
 
+/**
+ * The built-in bank is no longer player-selectable (it only backs up the AI host).
+ * Older saves may still point at 'random' or a specific built-in id.
+ */
+function normalizeSoupSetup(stored: PersistedState['soupSetup'] | undefined): PersistedState['soupSetup'] {
+  if (!stored) return structuredClone(DEFAULT_STATE.soupSetup);
+  return stored.puzzleId === 'ai_host' || stored.puzzleId === 'custom' ? stored : { ...stored, puzzleId: 'ai_host' };
+}
+
 export function normalizeLoadedState(stored: Partial<PersistedState>): PersistedState {
   const activeMode = stored.activeMode === ('fog_council' as string) ? 'clocktower' : (stored.activeMode ?? 'qa');
   const legacyDisabledAcceleration = stored.settings?.replyAcceleration === false && !stored.settings?.replyAccelerationMode;
@@ -172,7 +184,9 @@ export function normalizeLoadedState(stored: Partial<PersistedState>): Persisted
     undercoverSetup: stored.undercoverSetup ?? structuredClone(DEFAULT_STATE.undercoverSetup),
     soupGames: stored.soupGames ?? [],
     activeSoupGameId: stored.activeSoupGameId,
-    soupSetup: stored.soupSetup ?? structuredClone(DEFAULT_STATE.soupSetup)
+    soupSetup: normalizeSoupSetup(stored.soupSetup),
+    archivedLeaderboardGames: Array.isArray(stored.archivedLeaderboardGames) ? stored.archivedLeaderboardGames : [],
+    soupPuzzleHistory: Array.isArray(stored.soupPuzzleHistory) ? stored.soupPuzzleHistory : []
   };
 }
 

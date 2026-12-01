@@ -21,7 +21,6 @@ import type {
   ClocktowerSetupSettings
 } from '../game/clocktower/types';
 import type { UndercoverActionType, UndercoverGameSession, UndercoverSetupSettings } from '../game/undercover/types';
-import { BUILTIN_SOUP_PUZZLES } from '../game/soup/puzzles';
 import type { SoupGameSession, SoupSetupSettings } from '../game/soup/types';
 import type { LeaderboardGameFilter } from '../shared/leaderboard';
 import { renderLeaderboardView } from './leaderboard-view';
@@ -609,14 +608,27 @@ function renderWerewolfGame(game: WerewolfGameSession): void {
   if (game.pendingTurn || game.pendingParallelTurns?.length) {
     const thinking = document.createElement('div');
     thinking.className = 'werewolf-thinking';
-    const current = game.pendingTurn ?? game.pendingParallelTurns?.[0];
-    const progress = current?.phase === 'preparing' ? '正在发送指令'
-      : current?.responseStartedAt ? '已收到回复，等待生成完成' : current?.submissionUnconfirmedAt ? '发送未获确认，持续监听网页回复' : '已发送，等待网页回复';
-    thinking.textContent = (game.phase === 'day_vote' || game.phase === 'day_tiebreak_vote'
-      ? `投票处理中…${godView && current ? `（当前 ${current.seat}号 · ${providerLabel(current.provider)}）` : ''}`
-      : canRevealPendingWerewolfActor(game) && game.pendingTurn
-      ? `${game.pendingTurn.seat}号 · ${providerLabel(game.pendingTurn.provider)} 正在思考…`
-      : werewolfProgressLabel(game)) + ` · ${progress}`;
+    const parallelTurns = game.pendingParallelTurns ?? [];
+    const current = game.pendingTurn ?? parallelTurns[0];
+    const anyStreaming = Boolean(game.pendingTurn?.responseStartedAt || parallelTurns.some((t) => t.responseStartedAt));
+    const allPreparing = !game.pendingTurn
+      ? parallelTurns.length > 0 && parallelTurns.every((t) => t.phase === 'preparing')
+      : game.pendingTurn.phase === 'preparing';
+    const progress = allPreparing ? '正在发送指令'
+      : anyStreaming ? '已收到回复，等待生成完成' : current?.submissionUnconfirmedAt ? '发送未获确认，持续监听网页回复' : '已发送，等待网页回复';
+    if (game.phase === 'day_vote' || game.phase === 'day_tiebreak_vote') {
+      const count = parallelTurns.length || (current ? 1 : 0);
+      const actorsText = godView && parallelTurns.length
+        ? `（${parallelTurns.map((t) => `${t.seat}号·${providerLabel(t.provider)}`).join('、')}）`
+        : godView && current
+          ? `（当前 ${current.seat}号 · ${providerLabel(current.provider)}）`
+          : '';
+      thinking.textContent = `${count > 1 ? `并发投票进行中（${count} 位 AI 同时投票中）…` : '投票处理中…'}${actorsText} · ${progress}`;
+    } else {
+      thinking.textContent = (canRevealPendingWerewolfActor(game) && game.pendingTurn
+        ? `${game.pendingTurn.seat}号 · ${providerLabel(game.pendingTurn.provider)} 正在思考…`
+        : werewolfProgressLabel(game)) + ` · ${progress}`;
+    }
     dashboard.append(thinking);
   }
   if ((game.status === 'paused' || game.status === 'error') && game.lastError) {
@@ -1038,8 +1050,12 @@ function renderSoup(): void {
     title.textContent = '🥣 AI 海龟汤（情境推理）';
     const setup = state.soupSetup;
     const needed = setup.detectiveCount - (setup.includeHuman ? 1 : 0);
+    const hostId = state.settings.soupHostProvider;
+    const puzzleLabel = setup.puzzleId === 'ai_host'
+      ? `谜题：汤主现场原创（${setup.aiPuzzleDifficulty === 'easy' ? '简单' : setup.aiPuzzleDifficulty === 'hard' ? '烧脑' : '中等'}${setup.aiPuzzleTheme ? `·${setup.aiPuzzleTheme}` : ''}）`
+      : '谜题：自定义';
     const body = document.createElement('p');
-    body.textContent = `汤主：${providerLabel(setup.hostProviderId)} · 侦探团：${setup.includeHuman ? '你 + ' : ''}${needed} 名 AI（限 ${setup.maxQuestions} 问）。侦探轮流提「是/不是」封闭问题，抽丝剥茧还原离奇故事背后的完整真相。`;
+    body.textContent = `汤主：${providerLabel(hostId)} · ${puzzleLabel} · 侦探团：${setup.includeHuman ? '你 + ' : ''}${needed} 名 AI（限 ${setup.maxQuestions} 问）。侦探轮流提「是/不是」封闭问题，抽丝剥茧还原离奇故事背后的完整真相。`;
     card.append(title, body);
     messagesEl.append(card);
     return;
@@ -1725,7 +1741,7 @@ function renderSoupControls(): void {
   if (!game) {
     actionButton.textContent = '开始';
     actionButton.classList.remove('danger');
-    status.textContent = `汤主 ${providerLabel(state.soupSetup.hostProviderId)} · 待开始`;
+    status.textContent = `汤主 ${providerLabel(state.settings.soupHostProvider)} · 待开始`;
     return;
   }
   actionButton.textContent = game.status === 'running' || game.status === 'waiting_human'
@@ -1747,7 +1763,9 @@ async function handleSoupAction(): Promise<void> {
   let launch: GameLaunch | undefined;
   try {
     if (!game) {
-      const setup = state.soupSetup;
+      // The settings dropdown is the single source of truth for the host model;
+      // never trust a possibly stale copy inside soupSetup.
+      const setup: SoupSetupSettings = { ...state.soupSetup, hostProviderId: state.settings.soupHostProvider };
       const neededDet = setup.detectiveCount - (setup.includeHuman ? 1 : 0);
       const detPool = state.settings.soupProviders.filter((id) => providerById[id]?.enabled && id !== setup.hostProviderId);
       if (detPool.length < neededDet) {
@@ -2138,13 +2156,94 @@ function providerOptionBase(providerId: ProviderId, checked: boolean): { row: HT
   const tip = availability?.reason ?? (statusState === 'ready' ? '已登录，可用' : statusState === 'error' ? '不可用或未登录' : '未检测或页面未打开');
   statusDot.setAttribute('aria-label', tip);
   statusDot.title = tip;
-  row.append(checkbox, icon, name, statusDot);
+  row.append(checkbox, icon, name);
+  if (provider.category === 'agent') {
+    const agentBadge = document.createElement('span');
+    agentBadge.className = 'provider-agent-badge';
+    agentBadge.textContent = 'Agent';
+    agentBadge.title = '支持多步工具调用与长时任务执行的办公/智能体平台';
+    row.append(agentBadge);
+  }
+  row.append(statusDot);
   if (!provider.enabled) {
     const badge = document.createElement('small');
     badge.textContent = '待接入';
     row.append(badge);
   }
   return { row, checkbox };
+}
+
+function summarizeProvidersBadge(list: ProviderId[], prefix = ''): string {
+  const valid = list.filter((id) => providerById[id]?.enabled);
+  if (!valid.length) return prefix ? `${prefix} · 未选模型` : '未选模型';
+  const preview = valid.slice(0, 2).map(providerLabel).join('、') + (valid.length > 2 ? ` 等${valid.length}个` : '');
+  return prefix ? `${prefix} · ${preview}` : `已选 ${valid.length} · ${preview}`;
+}
+
+function updateSettingsSummaryBadges(): void {
+  const setBadge = (idValue: string, text: string) => {
+    const node = document.getElementById(idValue);
+    if (node) node.textContent = text;
+  };
+  setBadge('qaSummaryBadge', summarizeProvidersBadge(state.settings.qaProviders));
+  setBadge('roundtableSummaryBadge', summarizeProvidersBadge(state.settings.roundtableProviders));
+  setBadge(
+    'werewolfSummaryBadge',
+    summarizeProvidersBadge(
+      state.settings.werewolfProviders,
+      `${state.werewolfSetup.playerCount}人${state.werewolfSetup.includeHuman ? '(含你)' : ''}`
+    )
+  );
+  setBadge(
+    'clocktowerSummaryBadge',
+    summarizeProvidersBadge(
+      state.settings.clocktowerProviders,
+      `${state.clocktowerSetup.playerCount}人${state.clocktowerSetup.includeHuman ? '(含你)' : ''}`
+    )
+  );
+  setBadge(
+    'undercoverSummaryBadge',
+    summarizeProvidersBadge(
+      state.settings.undercoverProviders,
+      `${state.undercoverSetup.playerCount}人${state.undercoverSetup.includeHuman ? '(含你)' : ''}`
+    )
+  );
+  const hostLabel = providerLabel(state.settings.soupHostProvider);
+  const detCount = state.soupSetup.detectiveCount;
+  setBadge('soupSummaryBadge', `汤主 ${hostLabel} · ${detCount}侦探`);
+}
+
+function renderGlobalProviderStatusStrip(): void {
+  const strip = document.getElementById('globalProviderStatusStrip');
+  if (!strip) return;
+  strip.replaceChildren();
+  for (const provider of PROVIDERS) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'provider-status-pill';
+    const availability = providerAvailability.get(provider.id);
+    const statusState: ProviderAvailabilityState = availability?.state ?? 'unknown';
+    const tip = `${provider.label}：${availability?.reason ?? (statusState === 'ready' ? '已登录就绪（点击切换至网页）' : statusState === 'error' ? '未登录或不可用（点击打开网页登录）' : '页面未打开或未检测（点击打开网页）')}`;
+    pill.title = tip;
+    pill.setAttribute('aria-label', tip);
+    const icon = document.createElement('img');
+    icon.src = providerIconUrl(provider.id);
+    icon.alt = '';
+    const label = document.createElement('span');
+    label.className = 'provider-status-pill-name';
+    label.textContent = provider.label;
+    const dot = document.createElement('span');
+    dot.className = `provider-status-dot ${statusState}`;
+    pill.append(icon, label, dot);
+    pill.addEventListener('click', () => {
+      void runtimeMessage({ type: 'OPEN_PROVIDER', provider: provider.id, focus: true })
+        .then(() => {
+          window.setTimeout(() => { void refreshProviderAvailability([provider.id]); }, 2500);
+        })
+        .catch((error: Error) => showComposerError(error.message));
+    });
+    strip.append(pill);
+  }
 }
 
 function createPresetSelect(selectedId: string | undefined, title: string, onChange: (presetId: string) => Promise<void>): HTMLSelectElement {
@@ -2190,6 +2289,7 @@ function renderOrderedProviderChecklist(
         if (idx >= 0) next.splice(idx, 1);
       }
       await setList(next);
+      updateSettingsSummaryBadges();
       renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
     });
     const extra = extraControl?.(provider.id);
@@ -2206,6 +2306,7 @@ function renderOrderedProviderChecklist(
         const next = [...getList()];
         [next[index - 1], next[index]] = [next[index], next[index - 1]];
         await setList(next);
+        updateSettingsSummaryBadges();
         renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
       });
       const down = document.createElement('button');
@@ -2218,6 +2319,7 @@ function renderOrderedProviderChecklist(
         const next = [...getList()];
         [next[index + 1], next[index]] = [next[index], next[index + 1]];
         await setList(next);
+        updateSettingsSummaryBadges();
         renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
       });
       row.append(up, down);
@@ -2235,6 +2337,7 @@ function renderQaSettings(): void {
       const set = new Set(state.settings.qaProviders);
       checkbox.checked ? set.add(provider.id) : set.delete(provider.id);
       state.settings.qaProviders = PROVIDERS.map((item) => item.id).filter((providerId) => set.has(providerId));
+      updateSettingsSummaryBadges();
       await saveState(state);
     });
     if (provider.enabled) {
@@ -2256,8 +2359,11 @@ function syncBlankExpertSessionAssignments(): void {
 async function persistWerewolfSettings(): Promise<void> {
   state.werewolfSetup.providerIds = [...state.settings.werewolfProviders];
   state.werewolfSetup.presetId = `werewolf-v1-${state.werewolfSetup.playerCount}`;
+  const setupSnapshot = structuredClone(state.werewolfSetup);
+  updateSettingsSummaryBadges();
   await saveState(state);
-  await runtimeMessage({ type: 'UPDATE_WEREWOLF_SETUP', setup: state.werewolfSetup });
+  state.werewolfSetup = structuredClone(setupSnapshot);
+  await runtimeMessage({ type: 'UPDATE_WEREWOLF_SETUP', setup: setupSnapshot });
 }
 
 function populateSeatOptions(select: HTMLSelectElement, maxSeat: number, current: number, enabled: boolean): void {
@@ -2317,8 +2423,11 @@ function renderWerewolfSettings(): void {
 
 async function persistClocktowerSettings(): Promise<void> {
   state.clocktowerSetup.providerIds = [...state.settings.clocktowerProviders];
+  const setupSnapshot = structuredClone(state.clocktowerSetup);
+  updateSettingsSummaryBadges();
   await saveState(state);
-  await runtimeMessage({ type: 'UPDATE_CLOCKTOWER_SETUP', setup: state.clocktowerSetup });
+  state.clocktowerSetup = structuredClone(setupSnapshot);
+  await runtimeMessage({ type: 'UPDATE_CLOCKTOWER_SETUP', setup: setupSnapshot });
 }
 
 function renderClocktowerSettings(): void {
@@ -2371,8 +2480,11 @@ function renderClocktowerSettings(): void {
 
 async function persistUndercoverSettings(): Promise<void> {
   state.undercoverSetup.providerIds = [...state.settings.undercoverProviders];
+  const setupSnapshot = structuredClone(state.undercoverSetup);
+  updateSettingsSummaryBadges();
   await saveState(state);
-  await runtimeMessage({ type: 'UPDATE_UNDERCOVER_SETUP', setup: state.undercoverSetup });
+  state.undercoverSetup = structuredClone(setupSnapshot);
+  await runtimeMessage({ type: 'UPDATE_UNDERCOVER_SETUP', setup: setupSnapshot });
 }
 
 function renderUndercoverSettings(): void {
@@ -2438,8 +2550,13 @@ function renderUndercoverSettings(): void {
 async function persistSoupSettings(): Promise<void> {
   state.soupSetup.hostProviderId = state.settings.soupHostProvider;
   state.soupSetup.detectiveProviderIds = [...state.settings.soupProviders];
+  // saveState() round-trips through storage and applyIncomingState() replaces the
+  // whole `state` object, which would otherwise roll soupSetup back to the old host.
+  const setupSnapshot = structuredClone(state.soupSetup);
+  updateSettingsSummaryBadges();
   await saveState(state);
-  await runtimeMessage({ type: 'UPDATE_SOUP_SETUP', setup: state.soupSetup });
+  state.soupSetup = structuredClone(setupSnapshot);
+  await runtimeMessage({ type: 'UPDATE_SOUP_SETUP', setup: setupSnapshot });
 }
 
 function renderSoupSettings(): void {
@@ -2464,8 +2581,7 @@ function renderSoupSettings(): void {
 
   puzzleSelect.replaceChildren();
   for (const [val, label] of [
-    ['random', '随机抽取题库'],
-    ...BUILTIN_SOUP_PUZZLES.map((p) => [p.id, `《${p.title}》(${p.difficulty === 'easy' ? '简单' : p.difficulty === 'medium' ? '中等' : '烧脑'})`]),
+    ['ai_host', '🤖 AI 汤主现场原创出题（推荐，每局不重样）'],
     ['custom', '自定义汤面与汤底']
   ]) {
     const opt = document.createElement('option');
@@ -2473,8 +2589,17 @@ function renderSoupSettings(): void {
     opt.textContent = label;
     puzzleSelect.append(opt);
   }
-  puzzleSelect.value = state.soupSetup.puzzleId || 'random';
-  customWrap.classList.toggle('hidden', puzzleSelect.value !== 'custom');
+  puzzleSelect.value = state.soupSetup.puzzleId || 'ai_host';
+  const aiWrap = el<HTMLElement>('soupAiFields');
+  const aiTheme = el<HTMLInputElement>('soupAiTheme');
+  const aiDifficulty = el<HTMLSelectElement>('soupAiDifficulty');
+  const syncPuzzleFields = () => {
+    customWrap.classList.toggle('hidden', puzzleSelect.value !== 'custom');
+    aiWrap.classList.toggle('hidden', puzzleSelect.value !== 'ai_host');
+  };
+  syncPuzzleFields();
+  aiTheme.value = state.soupSetup.aiPuzzleTheme ?? '';
+  aiDifficulty.value = state.soupSetup.aiPuzzleDifficulty ?? 'medium';
   customSurface.value = state.soupSetup.customSurface ?? '';
   customTruth.value = state.soupSetup.customTruth ?? '';
 
@@ -2498,7 +2623,16 @@ function renderSoupSettings(): void {
   };
   puzzleSelect.onchange = async () => {
     state.soupSetup.puzzleId = puzzleSelect.value;
-    customWrap.classList.toggle('hidden', puzzleSelect.value !== 'custom');
+    syncPuzzleFields();
+    await persistSoupSettings();
+    if (state.activeMode === 'soup' && !activeSoupGame()) renderMode();
+  };
+  aiTheme.onchange = async () => {
+    state.soupSetup.aiPuzzleTheme = aiTheme.value.trim() || undefined;
+    await persistSoupSettings();
+  };
+  aiDifficulty.onchange = async () => {
+    state.soupSetup.aiPuzzleDifficulty = aiDifficulty.value as NonNullable<SoupSetupSettings['aiPuzzleDifficulty']>;
     await persistSoupSettings();
   };
   maxQ.onchange = async () => {
@@ -2537,11 +2671,26 @@ function renderSoupSettings(): void {
   );
 }
 
+let lastRenderedSettingsKey = '';
+function computeSettingsFingerprint(s: PersistedState): string {
+  return JSON.stringify([
+    s.settings,
+    s.werewolfSetup,
+    s.clocktowerSetup,
+    s.undercoverSetup,
+    s.soupSetup,
+    s.expertPresets
+  ]);
+}
+
 function renderSettings(): void {
+  lastRenderedSettingsKey = computeSettingsFingerprint(state);
+  renderGlobalProviderStatusStrip();
   const acceleration = el<HTMLSelectElement>('replyAccelerationMode');
   acceleration.value = state.settings.replyAccelerationMode ?? 'background_pump';
   acceleration.onchange = () => {
     state.settings.replyAccelerationMode = acceleration.value as NonNullable<PersistedState['settings']['replyAccelerationMode']>;
+    lastRenderedSettingsKey = computeSettingsFingerprint(state);
     void saveState(state).catch((error: unknown) => showComposerError(error instanceof Error ? error.message : String(error)));
   };
 
@@ -2549,6 +2698,7 @@ function renderSettings(): void {
   godViewToggle.checked = Boolean(state.settings.spectatorGodView);
   godViewToggle.onchange = () => {
     state.settings.spectatorGodView = godViewToggle.checked;
+    lastRenderedSettingsKey = computeSettingsFingerprint(state);
     renderMode();
     void saveState(state).catch((error: unknown) => showComposerError(error instanceof Error ? error.message : String(error)));
   };
@@ -2561,6 +2711,7 @@ function renderSettings(): void {
       state.settings.roundtableProviders = next;
       syncBlankExpertSessionAssignments();
       await saveState(state);
+      lastRenderedSettingsKey = computeSettingsFingerprint(state);
       if (state.activeMode === 'roundtable' || state.activeMode === 'expert') renderMessages();
     },
     (pid) => providerById[pid].enabled
@@ -2569,6 +2720,7 @@ function renderSettings(): void {
           else delete state.settings.expertPresetByProvider[pid];
           syncBlankExpertSessionAssignments();
           await saveState(state);
+          lastRenderedSettingsKey = computeSettingsFingerprint(state);
         })
       : null
   );
@@ -2576,6 +2728,7 @@ function renderSettings(): void {
   renderClocktowerSettings();
   renderUndercoverSettings();
   renderSoupSettings();
+  updateSettingsSummaryBadges();
 }
 
 function actionIconButton(icon: string, title: string): HTMLButtonElement {
@@ -3225,6 +3378,12 @@ function closeOverlay(idValue: string): void {
   el<HTMLElement>(idValue).classList.add('hidden');
 }
 
+function isEditingInsideOverlay(overlay: HTMLElement): boolean {
+  const active = document.activeElement;
+  if (!active || !overlay.contains(active)) return false;
+  return active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement;
+}
+
 function applyIncomingState(loaded: PersistedState): void {
   state = loaded;
   uiBaseline = structuredClone(state);
@@ -3232,8 +3391,17 @@ function applyIncomingState(loaded: PersistedState): void {
   ensureActiveSession('roundtable');
   ensureActiveSession('expert');
   renderMode();
-  if (!el<HTMLElement>('settingsOverlay').classList.contains('hidden')) renderSettings();
-  if (!el<HTMLElement>('expertOverlay').classList.contains('hidden')) renderExpertPresets();
+  const settingsOverlay = el<HTMLElement>('settingsOverlay');
+  if (!settingsOverlay.classList.contains('hidden')) {
+    const nextKey = computeSettingsFingerprint(state);
+    if (nextKey !== lastRenderedSettingsKey && !isEditingInsideOverlay(settingsOverlay)) {
+      renderSettings();
+    } else {
+      updateSettingsSummaryBadges();
+    }
+  }
+  const expertOverlay = el<HTMLElement>('expertOverlay');
+  if (!expertOverlay.classList.contains('hidden') && !isEditingInsideOverlay(expertOverlay)) renderExpertPresets();
   if (!el<HTMLElement>('historyOverlay').classList.contains('hidden')) renderHistory();
 }
 
@@ -3278,6 +3446,15 @@ function wireEvents(): void {
     renderSettings();
     openOverlay('settingsOverlay');
     void refreshProviderAvailability(PROVIDERS.map((provider) => provider.id));
+  });
+  el<HTMLButtonElement>('refreshProviderStatusButton').addEventListener('click', () => {
+    const btn = el<HTMLButtonElement>('refreshProviderStatusButton');
+    btn.disabled = true;
+    btn.textContent = '检测中…';
+    void refreshProviderAvailability(PROVIDERS.map((provider) => provider.id)).finally(() => {
+      btn.disabled = false;
+      btn.textContent = '刷新状态';
+    });
   });
   el<HTMLButtonElement>('expertPresetButton').addEventListener('click', () => {
     renderExpertPresets();

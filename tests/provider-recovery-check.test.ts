@@ -117,7 +117,9 @@ const changing = await recoverStableProviderReply({
 });
 assert.equal(changing, false, '两次检查文字不一致时不能提前提交');
 
-for (const name of ['deepseek','doubao','kimi','qwen','zhipu','gpt','gemini','grok','wenxin','minimax']) {
+const ALL_PROVIDERS = ['deepseek','doubao','kimi','qwen','zhipu','gpt','gemini','grok','wenxin','minimax','workbuddy','qwenwork','yuanbao'] as const;
+
+for (const name of ALL_PROVIDERS) {
   const source = readFileSync('src/content/' + name + '.ts', 'utf8');
   assert.ok(source.includes('async function tryFinalize(operationId: string)'), name + ' 需要对应网站的最终回复探针');
   assert.ok(source.includes('recoverStableProviderReply('), name + ' 需要使用公共稳定性检查');
@@ -126,7 +128,7 @@ for (const name of ['deepseek','doubao','kimi','qwen','zhipu','gpt','gemini','gr
 }
 
 
-for (const provider of ['deepseek','doubao','kimi','qwen','zhipu','gpt','gemini','grok','wenxin','minimax'] as const) {
+for (const provider of ALL_PROVIDERS) {
   const operationId = 'all-sites-' + provider;
   let owned = true;
   let done = 0;
@@ -141,7 +143,7 @@ for (const provider of ['deepseek','doubao','kimi','qwen','zhipu','gpt','gemini'
   assert.equal(done, 1, provider + ' 不得重复提交同一操作');
 }
 await new Promise((resolve) => setTimeout(resolve, 0));
-for (const provider of ['deepseek','doubao','kimi','qwen','zhipu','gpt','gemini','grok','wenxin','minimax'] as const) {
+for (const provider of ALL_PROVIDERS) {
   assert.equal(emitted.filter((event) => event.operationId === 'all-sites-' + provider && event.type === 'PROVIDER_RESPONSE_COMPLETED').length,
     1, provider + ' 必须只发一个最终完成事件');
 }

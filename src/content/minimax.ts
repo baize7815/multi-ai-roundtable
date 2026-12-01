@@ -297,11 +297,14 @@ function retrySubmission(marker: OperationJournal): void {
 
 async function monitorResponse(operationId: string, generation: number, marker: OperationJournal): Promise<void> {
   let started = false;
+  let sawGeneration = false;
   let last = '';
   let lastChangeAt = Date.now();
   const startedAt = Date.now();
   while (generation === monitorAbort && Date.now() - startedAt < PROVIDER_MONITOR_MAX_MS) {
     noteMonitorActivity(operationId);
+    const generating = generationActive(marker);
+    sawGeneration ||= generating;
     const text = readResponse(marker);
     if (!started) {
       if (!text) {
@@ -323,9 +326,10 @@ async function monitorResponse(operationId: string, generation: number, marker: 
     } else if (text && text === last && responseCompletionReady({
       lastChangeAt,
       explicitComplete: responseLooksComplete(marker),
-      generationActive: generationActive(marker),
-      visibleFallbackMs: 12000,
-      hiddenFallbackMs: 20000
+      generationActive: generating,
+      observedGenerationComplete: sawGeneration && !generating,
+      visibleFallbackMs: 10000,
+      hiddenFallbackMs: 15000
     })) {
       emitProviderEvent({ type: 'PROVIDER_RESPONSE_COMPLETED', provider: PROVIDER, operationId, text: last });
       if (activeOperationId === operationId) activeOperationId = null;

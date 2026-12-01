@@ -47,16 +47,22 @@ function responseCount(): number {
 }
 
 function responseLooksComplete(): boolean {
-  return Boolean(latestAnswer()?.querySelector('.qk-markdown-complete'));
+  const answer = latestAnswer();
+  if (!answer) return false;
+  if (answer.querySelector('.qk-markdown-complete')) return true;
+  return !findCancelButton() && Boolean(answer.querySelector('[aria-label*="复制"], [title*="复制"], [aria-label*="Copy" i], [class*="operate"]'));
 }
 
 async function monitorResponse(operationId: string, generation: number, baselineCount: number): Promise<void> {
   let started = false;
+  let sawGeneration = false;
   let last = '';
   let lastChangeAt = Date.now();
   const startedAt = Date.now();
   while (generation === monitorAbort && Date.now() - startedAt < PROVIDER_MONITOR_MAX_MS) {
     noteMonitorActivity(operationId);
+    const generating = Boolean(findCancelButton());
+    sawGeneration ||= generating;
     const count = responseCount();
     if (!started && count <= baselineCount) { await waitForDomMutation(); continue; }
     const text = readResponse();
@@ -71,7 +77,13 @@ async function monitorResponse(operationId: string, generation: number, baseline
       lastChangeAt = Date.now();
       emitProviderEvent({ type: 'PROVIDER_RESPONSE_DELTA', provider: PROVIDER, operationId, text });
     } else if (started && text === last) {
-      if (responseCompletionReady({ lastChangeAt, explicitComplete: responseLooksComplete(), generationActive: Boolean(findCancelButton()) })) {
+      const explicitComplete = responseLooksComplete();
+      if (responseCompletionReady({
+        lastChangeAt,
+        explicitComplete,
+        generationActive: !explicitComplete && generating,
+        observedGenerationComplete: sawGeneration && !generating
+      })) {
         emitProviderEvent({ type: 'PROVIDER_RESPONSE_COMPLETED', provider: PROVIDER, operationId, text: last });
         if (activeOperationId === operationId) activeOperationId = null;
         return;

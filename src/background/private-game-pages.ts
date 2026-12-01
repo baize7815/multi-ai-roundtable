@@ -9,7 +9,7 @@ type PrivateTabs = Record<string, ProviderId>;
 let tail: Promise<unknown> = Promise.resolve();
 const ACTIVE_WIDTH = 420;
 const ACTIVE_HEIGHT = 320;
-const EDGE_PEEK = 24;
+const EDGE_MARGIN = 24;
 
 function serial<T>(run: () => Promise<T>): Promise<T> {
   const task = tail.catch(() => undefined).then(run);
@@ -32,45 +32,77 @@ async function ownedWindow(): Promise<chrome.windows.Window | undefined> {
   return chrome.windows.get(current.windowId).catch(() => undefined);
 }
 
-async function activeBounds(): Promise<{ left?: number; top?: number; width: number; height: number }> {
-  const reference = (await chrome.windows.getAll({ windowTypes: ['normal'] }).catch(() => []))
+/** The Chrome window that currently owns the OS foreground; undefined means another application does. */
+async function foregroundChromeWindow(): Promise<chrome.windows.Window | undefined> {
+  return (await chrome.windows.getAll({ windowTypes: ['normal'] }).catch(() => [] as chrome.windows.Window[]))
     .find((window) => window.focused);
-  const left = reference?.left;
-  const top = reference?.top;
-  const width = reference?.width;
-  const height = reference?.height;
-  if ([left, top, width, height].every((value) => typeof value === 'number')) {
-    return {
-      left: left! + width! - EDGE_PEEK,
-      top: top! + height! - EDGE_PEEK,
-      width: ACTIVE_WIDTH,
-      height: ACTIVE_HEIGHT
-    };
+}
+
+/**
+ * Chrome may hand the OS foreground to the game window when it is created or
+ * restored. If that happened while the user was working in another Chrome window,
+ * give the foreground straight back. Never called when another application owns
+ * the foreground: there is no API to return focus to it, so those paths stay silent.
+ */
+async function returnForeground(gameWindowId: number, previous: chrome.windows.Window | undefined): Promise<void> {
+  if (previous?.id === undefined || previous.id === gameWindowId) return;
+  const now = await foregroundChromeWindow();
+  if (now?.id === gameWindowId) await chrome.windows.update(previous.id, { focused: true }).catch(() => undefined);
+}
+
+/**
+ * The helper window is a small, always-visible window in the top-left corner of the
+ * user's Chrome window (and therefore its monitor). It is positioned once, when it
+ * is created; afterwards the user may drag it anywhere and it is left alone.
+ */
+async function initialBounds(excludeWindowId?: number): Promise<{ left?: number; top?: number; width: number; height: number }> {
+  let reference = await foregroundChromeWindow();
+  if (reference?.id === excludeWindowId) reference = undefined;
+  if (!reference) {
+    // Another application is in front: use the Chrome window used most recently,
+    // so the helper still lands on the monitor the user is working on.
+    reference = await Promise.resolve(chrome.windows.getLastFocused?.({ windowTypes: ['normal'] })).catch(() => undefined);
+    if (reference?.id === excludeWindowId) reference = undefined;
+  }
+  const { left, top, state } = reference ?? {};
+  if (typeof left === 'number' && typeof top === 'number' && state !== 'minimized') {
+    return { left: left + EDGE_MARGIN, top: top + EDGE_MARGIN, width: ACTIVE_WIDTH, height: ACTIVE_HEIGHT };
   }
   return { width: ACTIVE_WIDTH, height: ACTIVE_HEIGHT };
 }
 
 async function wakeWindow(windowId: number): Promise<void> {
-  let current = await chrome.windows.get(windowId);
-  if (current.state !== 'normal') {
-    current = await chrome.windows.update(windowId, { state: 'normal' });
+  const current = await chrome.windows.get(windowId);
+  // Sample the foreground after the window lookup and immediately before any restore:
+  // the user may have switched to another application while we were awaiting.
+  const previous = await foregroundChromeWindow();
+  if (current.state === 'minimized') {
+    // Restoring a minimized window activates it on Windows, which would yank the
+    // foreground away from whatever other application the user is working in.
+    // While another application is in front, leave the window parked; the page
+    // keeps running through the in-page frame pump and is restored once the user
+    // is back in Chrome.
+    if (previous?.id === undefined) return;
+    await chrome.windows.update(windowId, { state: 'normal', focused: false }).catch(
+      () => chrome.windows.update(windowId, { state: 'normal' })
+    );
+  } else if (current.state !== 'normal') {
+    await chrome.windows.update(windowId, { state: 'normal', focused: false }).catch(
+      () => chrome.windows.update(windowId, { state: 'normal' })
+    );
   }
-  const bounds = await activeBounds();
-  const move = current.left !== bounds.left || current.top !== bounds.top
-    || current.width !== bounds.width || current.height !== bounds.height;
-  if (move || current.focused) {
-    await chrome.windows.update(windowId, { ...(move ? bounds : {}), focused: false }).catch(async () => {
-      if (current.focused) await chrome.windows.update(windowId, { focused: false });
-    });
-  }
+  await returnForeground(windowId, previous);
 }
 
-async function parkWindow(windowId: number, anchorTabId: number): Promise<void> {
+/**
+ * Idle: just show the explanatory anchor page. The window is deliberately never
+ * minimized. Minimizing makes Windows activate the next window in z-order, which
+ * pops up whatever unrelated application (Explorer, a chat client...) sits behind
+ * it; and restoring a minimized window activates it as well. The privacy curtain
+ * already hides the AI pages, so a small visible window costs nothing.
+ */
+async function parkWindow(anchorTabId: number): Promise<void> {
   await chrome.tabs.update(anchorTabId, { active: true }).catch(() => undefined);
-  const current = await chrome.windows.get(windowId).catch(() => undefined);
-  if (current && current.state !== 'minimized') {
-    await chrome.windows.update(windowId, { state: 'minimized' }).catch(() => undefined);
-  }
 }
 
 async function ensureWindow(): Promise<chrome.windows.Window & { id: number }> {
@@ -92,11 +124,20 @@ async function ensureWindow(): Promise<chrome.windows.Window & { id: number }> {
       if (anchor.id === undefined) throw new Error('无法登记游戏后台窗口');
       await chrome.storage.local.set({ [WINDOW_KEY]: { windowId: target.id, anchorTabId: anchor.id } satisfies WindowRecord });
     } else {
-      target = await chrome.windows.create({ url: anchorUrl(), type: 'normal', state: 'minimized', focused: false });
+      const previous = await foregroundChromeWindow();
+      // Never create the window minimized: that activates it on Windows. Create it
+      // small and inactive in the corner instead.
+      target = await chrome.windows.create({
+        url: anchorUrl(),
+        type: 'normal',
+        ...(await initialBounds()),
+        focused: false
+      });
       const anchor = target.tabs?.[0] ?? (target.id === undefined ? undefined : (await chrome.tabs.query({ windowId: target.id }))[0]);
       if (target.id === undefined || anchor?.id === undefined) throw new Error('无法创建游戏后台窗口');
       await chrome.storage.local.set({ [WINDOW_KEY]: { windowId: target.id, anchorTabId: anchor.id } satisfies WindowRecord });
       await chrome.storage.local.remove(TABS_KEY);
+      await returnForeground(target.id, previous);
     }
   }
   if (target.id === undefined) throw new Error('游戏后台窗口无效');
@@ -169,7 +210,7 @@ export function preparePrivateGamePage(tabId: number, provider: ProviderId, acti
  * the previously focused Chrome window, and never touch a regular AI tab.
  * Skip the pulse when a different application is in the foreground.
  */
-export function pulsePrivateGamePage(tabId: number, provider: ProviderId, durationMs = 900): Promise<boolean> {
+export function pulsePrivateGamePage(tabId: number, provider: ProviderId, durationMs = 220): Promise<boolean> {
   return serial(async () => {
     if (!await isPrivateGameTab(tabId, provider)) return false;
     const target = await ownedWindow();
@@ -182,6 +223,11 @@ export function pulsePrivateGamePage(tabId: number, provider: ProviderId, durati
     try {
       await wakeWindow(target.id);
       await chrome.tabs.update(tabId, { active: true, autoDiscardable: false });
+      // The checks above span several awaits. If the user left Chrome (or moved to a
+      // different Chrome window) meanwhile, taking the focus now would yank another
+      // application to the back, so re-verify at the last moment.
+      const front = await foregroundChromeWindow();
+      if (front?.id !== focused.id && front?.id !== target.id) return false;
       await chrome.windows.update(target.id, { focused: true });
       await new Promise((resolve) => setTimeout(resolve, durationMs));
       return true;
@@ -208,6 +254,61 @@ export function releaseInactivePrivateGamePages(keep: Set<number>): Promise<void
       await chrome.tabs.update(keepTab, { active: true, autoDiscardable: false }).catch(() => undefined);
       return;
     }
-    await parkWindow(target.id, currentRecord.anchorTabId);
+    await parkWindow(currentRecord.anchorTabId);
+  });
+}
+
+interface GameTabSource {
+  status: string;
+  bindings: Record<string, { tabId: number }>;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+/** A game still in `setup` is only presumed to be opening its tabs for this long. */
+const SETUP_GAME_GRACE_MS = 10 * 60 * 1000;
+const LIVE_GAME_STATUSES = new Set(['running', 'waiting_human', 'paused', 'error']);
+
+/**
+ * Splits the tabs bound to games into those that must stay (the game can still
+ * run or be resumed) and those whose game has ended. `anyLive` is false only when
+ * no game can own a tab in the helper window any more.
+ */
+export function classifyPrivateGameTabs(games: GameTabSource[], now = Date.now()): { liveTabs: Set<number>; finishedTabs: Set<number>; anyLive: boolean } {
+  const liveTabs = new Set<number>();
+  const finishedTabs = new Set<number>();
+  let anyLive = false;
+  for (const game of games) {
+    const tabIds = Object.values(game.bindings ?? {}).map((binding) => binding.tabId);
+    // Every engine persists the game as `setup` before it opens any tab, so a fresh
+    // setup game may be mid-launch with tabs that are not bound yet.
+    const launching = game.status === 'setup' && now - (game.updatedAt ?? game.createdAt ?? 0) < SETUP_GAME_GRACE_MS;
+    const live = launching || (LIVE_GAME_STATUSES.has(game.status) && tabIds.length > 0);
+    if (live) anyLive = true;
+    for (const tabId of tabIds) (live ? liveTabs : finishedTabs).add(tabId);
+  }
+  return { liveTabs, finishedTabs, anyLive };
+}
+
+/**
+ * Closes the tabs of ended games, and the helper window once no game can use it
+ * and nothing but its anchor page is left. Paused/error games keep their tabs so
+ * they can still be resumed; tabs that no game owns yet (a game still opening its
+ * pages) are never touched, so a launch in progress cannot lose its window.
+ */
+export function closeFinishedPrivateGamePages(usage: { liveTabs: ReadonlySet<number>; finishedTabs: ReadonlySet<number>; anyLive: boolean }): Promise<void> {
+  return serial(async () => {
+    const target = await ownedWindow();
+    const currentRecord = await record();
+    if (!target?.id || !currentRecord) return;
+    const owned = (await chrome.tabs.query({ windowId: target.id }))
+      .map((tab) => tab.id)
+      .filter((tabId): tabId is number => tabId !== undefined && tabId !== currentRecord.anchorTabId);
+    const doomed = owned.filter((tabId) => usage.finishedTabs.has(tabId) && !usage.liveTabs.has(tabId));
+    if (doomed.length) await chrome.tabs.remove(doomed).catch(() => undefined);
+    if (usage.anyLive || owned.length > doomed.length) return;
+    // If removal fails the records stay, so the next state change retries it.
+    await chrome.windows.remove(target.id);
+    await chrome.storage.local.remove([WINDOW_KEY, TABS_KEY]);
   });
 }

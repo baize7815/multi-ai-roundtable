@@ -1,4 +1,5 @@
 import { mutatePersistedState } from './state-store';
+import { archiveGameForLeaderboard } from '../shared/leaderboard';
 import { loadState } from '../shared/storage';
 import type { ComposerPayload, PersistedState, ProviderEvent, ProviderId } from '../shared/types';
 import {
@@ -1195,6 +1196,7 @@ export function createClocktowerEngine(bridge: ClocktowerProviderBridge) {
     const tabIds = await mutatePersistedState((state) => {
       const game = gameById(state, gameId);
       if (game.status === 'running' || game.status === 'waiting_human' || game.pendingTurn) throw new Error('请先中断正在运行的迷雾议会对局');
+      archiveGameForLeaderboard(state, 'clocktower', game);
       const tabs = [...new Set(Object.values(game.bindings).map((binding) => binding.tabId))];
       state.clocktowerGames = state.clocktowerGames.filter((item) => item.id !== gameId);
       if (state.activeClocktowerGameId === gameId) state.activeClocktowerGameId = undefined;

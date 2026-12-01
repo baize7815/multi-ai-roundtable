@@ -5,7 +5,7 @@ import { createBackgroundOrchestrator } from './background/orchestrator';
 import { stashPayloadAttachments, cleanupOrphanAttachments } from './background/attachments';
 import { updatePageFramePump } from './background/page-liveness';
 import { createReplyForeground } from './background/reply-foreground';
-import { createPrivateGameTab, forgetPrivateGameTab, isPrivateGameTab, preparePrivateGamePage, pulsePrivateGamePage, releaseInactivePrivateGamePages } from './background/private-game-pages';
+import { classifyPrivateGameTabs, closeFinishedPrivateGamePages, createPrivateGameTab, forgetPrivateGameTab, isPrivateGameTab, preparePrivateGamePage, pulsePrivateGamePage, releaseInactivePrivateGamePages } from './background/private-game-pages';
 import { createWerewolfEngine } from './background/werewolf-engine';
 import type { WerewolfGameSession, WerewolfPendingTurn } from './game/werewolf/types';
 import { createClocktowerEngine } from './background/clocktower-engine';
@@ -27,7 +27,10 @@ const providerContentScripts: Partial<Record<ProviderId, string>> = {
   gemini: 'content/gemini.js',
   grok: 'content/grok.js',
   wenxin: 'content/wenxin.js',
-  minimax: 'content/minimax.js'
+  minimax: 'content/minimax.js',
+  workbuddy: 'content/workbuddy.js',
+  qwenwork: 'content/qwenwork.js',
+  yuanbao: 'content/yuanbao.js'
 };
 
 const COMMAND_QUEUE_KEY = 'multiAiRoundtableCommandQueueV1';
@@ -43,13 +46,16 @@ const ORPHAN_OP_PREFIXES = [
   'multiAiRoundtableDoubao:',
   'multiAiRoundtableKimi:',
   'multiAiRoundtableWenxin:',
-  'multiAiRoundtableMinimax:'
+  'multiAiRoundtableMinimax:',
+  'multiAiRoundtableWorkbuddy:',
+  'multiAiRoundtableQwenwork:'
 ];
 
 const lastProviderActivity = new Map<string, number>();
 const sendingOperations = new Set<string>();
 let lastPrivateFocusPulseAt = 0;
-const PRIVATE_FOCUS_PULSE_COOLDOWN_MS = 25000;
+const PRIVATE_FOCUS_PULSE_COOLDOWN_MS = 45000;
+const PRIVATE_FOCUS_STALL_THRESHOLD_MS = 45000;
 
 let wakeQueue: Promise<unknown> = Promise.resolve();
 let watchdogRunning = false;
@@ -177,12 +183,16 @@ function assertExtensionUiSender(sender: chrome.runtime.MessageSender): void {
   }
 }
 
+function needsForcedFramePump(provider?: ProviderId): boolean {
+  return provider === 'doubao' || provider === 'minimax' || provider === 'workbuddy' || provider === 'qwenwork';
+}
+
 function queuePageFramePump(tabId: number, action: 'start' | 'stop'): Promise<void> {
   const task = (framePumpQueues.get(tabId) ?? Promise.resolve()).catch(() => undefined).then(async () => {
     if (action === 'stop') {
       const state = await loadState();
       const provider = framePumpTabs.get(tabId);
-      const enabled = state.settings.replyAcceleration !== false || provider === 'doubao' || provider === 'minimax' || await isGameBoundTab(tabId);
+      const enabled = state.settings.replyAcceleration !== false || needsForcedFramePump(provider) || await isGameBoundTab(tabId);
       const conversationNeeds = enabled && state.conversations.some((session) => Object.values(session.pendingOperations ?? {}).some((operation) => (operation.provider === provider && operation.phase === 'preparing') || session.bindings[operation.provider]?.tabId === tabId));
       const gameNeeds = enabled && allGamePendingRecords(state).some((op) => (op.provider === provider && op.phase === 'preparing') || op.tabId === tabId);
       if (conversationNeeds || gameNeeds) return;
@@ -196,7 +206,7 @@ function queuePageFramePump(tabId: number, action: 'start' | 'stop'): Promise<vo
 }
 
 async function startPageFramePump(tabId: number, provider: ProviderId): Promise<void> {
-  if (!replyAccelerationEnabled && provider !== 'doubao' && provider !== 'minimax' && !await isGameBoundTab(tabId)) return;
+  if (!replyAccelerationEnabled && !needsForcedFramePump(provider) && !await isGameBoundTab(tabId)) return;
   framePumpTabs.set(tabId, provider);
   await queuePageFramePump(tabId, 'start').catch(() => undefined);
 }
@@ -314,19 +324,34 @@ async function recoverQueuedCommands(): Promise<void> {
   }
 }
 
-async function findProviderTab(provider: ProviderId, preferredTabId?: number): Promise<chrome.tabs.Tab | null> {
+async function findProviderTabs(provider: ProviderId, preferredTabId?: number): Promise<chrome.tabs.Tab[]> {
+  const found: chrome.tabs.Tab[] = [];
+  const seen = new Set<number>();
   if (preferredTabId) {
     try {
       const tab = await chrome.tabs.get(preferredTabId);
-      if (tab.id && tab.url && providerById[provider].urlPatterns?.some((pattern) => matchPattern(tab.url!, pattern))) return tab;
+      if (tab.id && tab.url && providerById[provider].urlPatterns?.some((pattern) => matchPattern(tab.url!, pattern))) {
+        found.push(tab);
+        seen.add(tab.id);
+      }
     } catch {
       // Fall through to discovery.
     }
   }
-
   const patterns = providerById[provider].urlPatterns ?? [];
   const tabs = await chrome.tabs.query({ url: patterns });
-  return tabs.find((tab) => tab.id) ?? null;
+  for (const tab of tabs) {
+    if (tab.id && !seen.has(tab.id)) {
+      found.push(tab);
+      seen.add(tab.id);
+    }
+  }
+  return found;
+}
+
+async function findProviderTab(provider: ProviderId, preferredTabId?: number): Promise<chrome.tabs.Tab | null> {
+  const tabs = await findProviderTabs(provider, preferredTabId);
+  return tabs[0] ?? null;
 }
 
 type ManagedTabs = Record<string, ProviderId>;
@@ -601,9 +626,12 @@ function isNavigationChannelClosed(error: unknown): boolean {
 
 async function sendProviderMessage(tabId: number, provider: ProviderId, message: unknown, timeoutMs?: number): Promise<unknown> {
   const deliver = async () => {
+    const gameBound = await isGameBoundTab(tabId);
     if (message && typeof message === 'object') message = {
-      ...message, replyAcceleration: replyAccelerationEnabled,
-      pageFramePump: replyAccelerationEnabled || provider === 'doubao' || provider === 'minimax' || await isGameBoundTab(tabId)
+      ...message,
+      replyAcceleration: replyAccelerationEnabled,
+      privateGame: (message as { privateGame?: boolean }).privateGame ?? gameBound,
+      pageFramePump: replyAccelerationEnabled || needsForcedFramePump(provider) || gameBound
     };
     try {
       return await chrome.tabs.sendMessage(tabId, message);
@@ -641,7 +669,10 @@ async function temporarilyWakeProviderTab(tabId: number): Promise<() => Promise<
     }
   }
   await chrome.tabs.update(tabId, { active: true, autoDiscardable: false });
-  if (target.windowId !== undefined && focusedWindow?.id !== target.windowId) {
+  // Only pull a different Chrome window forward while Chrome already owns the
+  // foreground. If the user is in another application, activating the tab inside
+  // its own window is enough and must not steal the OS focus.
+  if (target.windowId !== undefined && focusedWindow?.id !== undefined && focusedWindow.id !== target.windowId) {
     await chrome.windows.update(target.windowId, { focused: true });
   }
   return async () => {
@@ -733,16 +764,32 @@ async function syncProviderWatchdogNow(): Promise<void> {
     ]);
     await Promise.allSettled([...boundTabs].filter((id): id is number => typeof id === 'number').map(async (tabId) =>
       chrome.tabs.sendMessage(tabId, { type: 'PROVIDER_CONFIG', replyAcceleration: replyAccelerationEnabled,
-        pageFramePump: replyAccelerationEnabled || framePumpTabs.get(tabId) === 'doubao' || framePumpTabs.get(tabId) === 'minimax' || await isGameBoundTab(tabId) })
+        pageFramePump: replyAccelerationEnabled || needsForcedFramePump(framePumpTabs.get(tabId)) || await isGameBoundTab(tabId) })
     ));
   }
   await foregroundReplies.sync(state).catch(() => undefined);
-  const activeGameTabs = new Set(gameRecords.map((op) => op.tabId).filter((tabId): tabId is number => typeof tabId === 'number'));
+  // Keep all tabs belonging to any actively running game awake in the background
+  // window across turn boundaries so the window never minimizes/unminimizes per turn.
+  const runningGameBindings = [
+    ...state.werewolfGames.filter((g) => g.status === 'running').flatMap((g) => Object.values(g.bindings)),
+    ...state.clocktowerGames.filter((g) => g.status === 'running').flatMap((g) => Object.values(g.bindings)),
+    ...(state.undercoverGames ?? []).filter((g) => g.status === 'running').flatMap((g) => Object.values(g.bindings)),
+    ...(state.soupGames ?? []).filter((g) => g.status === 'running').flatMap((g) => Object.values(g.bindings))
+  ];
+  const activeGameTabs = new Set([
+    ...gameRecords.map((op) => op.tabId),
+    ...runningGameBindings.map((b) => b.tabId)
+  ].filter((tabId): tabId is number => typeof tabId === 'number'));
+  // Once a game has ended, close its tabs - and the helper window itself when no
+  // game can use it any more - instead of leaving them for the user to close by hand.
+  await closeFinishedPrivateGamePages(classifyPrivateGameTabs([
+    ...state.werewolfGames, ...state.clocktowerGames, ...(state.undercoverGames ?? []), ...(state.soupGames ?? [])
+  ])).catch(console.error);
   await releaseInactivePrivateGamePages(activeGameTabs);
   for (const [tabId, provider] of framePumpTabs) {
     const conversationNeeded = state.conversations.some((session) => Object.values(session.pendingOperations ?? {}).some((operation) => operation.provider === provider && (operation.phase === 'preparing' || session.bindings[provider]?.tabId === tabId)));
     const gameNeeded = gameRecords.some((op) => op.provider === provider && (op.phase === 'preparing' || op.tabId === tabId));
-    const needed = (replyAccelerationEnabled || provider === 'doubao' || provider === 'minimax' || await isGameBoundTab(tabId)) && (conversationNeeded || gameNeeded);
+    const needed = (replyAccelerationEnabled || needsForcedFramePump(provider) || await isGameBoundTab(tabId)) && (conversationNeeded || gameNeeded);
     if (!needed) {
       await queuePageFramePump(tabId, 'stop').catch(() => undefined);
     }
@@ -791,7 +838,7 @@ async function gameTerminalRecovering(operationId: string, provider: ProviderId,
 }
 
 async function pulseStalledPrivateReply(operationId: string, tabId: number, provider: ProviderId, lastActivityAt: number): Promise<void> {
-  if (Date.now() - lastActivityAt < 12000 || Date.now() - lastPrivateFocusPulseAt < PRIVATE_FOCUS_PULSE_COOLDOWN_MS) return;
+  if (Date.now() - lastActivityAt < PRIVATE_FOCUS_STALL_THRESHOLD_MS || Date.now() - lastPrivateFocusPulseAt < PRIVATE_FOCUS_PULSE_COOLDOWN_MS) return;
   const state = await loadState();
   const bound = allGamePendingRecords(state).some((turn) =>
     turn.operationId === operationId && turn.provider === provider && turn.tabId === tabId
@@ -1154,14 +1201,24 @@ async function acceleratePendingReplies(): Promise<void> {
     await replayPendingTerminalEvents(state);
     await foregroundReplies.sync(await loadState()).catch(() => undefined);
     const privateTargets = allGamePendingRecords(state);
-    await Promise.allSettled(privateTargets.map(async ({ tabId, provider }) => {
+    await Promise.allSettled(privateTargets.map(async (op) => {
+      const { tabId, provider, operationId, phase } = op;
       if (!tabId || !await isManagedTab(tabId, provider)) return;
       await preparePrivateGamePage(tabId, provider, false);
       await startPageFramePump(tabId, provider);
+      if (phase === 'preparing' || sendingOperations.has(operationId)) return;
+      const idleMs = Date.now() - gameReplyTiming(op, lastProviderActivity.get(operationId)).lastActivityAt;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          sendProviderMessage(tabId, provider, { type: 'PROVIDER_CHECK', operationId, tryFinalize: idleMs >= 15000 }),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, 2500); })
+        ]);
+      } finally { if (timer !== undefined) clearTimeout(timer); }
     }));
     const stalled = privateTargets.find((op) => op.tabId && op.phase === 'active'
       && !sendingOperations.has(op.operationId)
-      && Date.now() - gameReplyTiming(op, lastProviderActivity.get(op.operationId)).lastActivityAt >= 12000);
+      && Date.now() - gameReplyTiming(op, lastProviderActivity.get(op.operationId)).lastActivityAt >= PRIVATE_FOCUS_STALL_THRESHOLD_MS);
     if (stalled?.tabId) {
       await pulseStalledPrivateReply(
         stalled.operationId, stalled.tabId, stalled.provider,
@@ -1292,8 +1349,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const state = await loadState();
       const conversationNeeded = state.conversations.some((session) => Object.values(session.pendingOperations ?? {}).some((operation) => operation.provider === provider && (operation.phase === 'preparing' || session.bindings[provider]?.tabId === tabId)));
       const gameNeeded = allGamePendingRecords(state).some((op) => op.provider === provider && (op.phase === 'preparing' || op.tabId === tabId));
-      if (conversationNeeded || gameNeeded || await isPrivateGameTab(tabId, provider)) await startPageFramePump(tabId, provider);
-      return { success: true };
+      const privateGame = await isGameBoundTab(tabId);
+      if (conversationNeeded || gameNeeded || privateGame) await startPageFramePump(tabId, provider);
+      return { success: true, privateGame };
     }
     if (message?.type === 'WAKE_PROVIDER_OPERATION') {
       if (!sender.tab?.id) throw new Error('仅当前 AI 网页可以请求唤醒');
@@ -1321,37 +1379,56 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case 'GET_PROVIDER_STATUS': {
         const providers = message.providers as ProviderId[];
         const statuses = await Promise.all(providers.map(async (provider) => {
-          const tab = await findProviderTab(provider);
-          if (!tab?.id) return { provider, state: 'unknown', connected: false, reason: '网页未打开' };
-          try {
-            const response = await Promise.race([
-              sendProviderMessage(tab.id, provider, { type: 'PROVIDER_PING' }) as Promise<{ success?: boolean } | undefined>,
-              new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 2500))
-            ]);
-            const ready = response?.success === true;
-            return {
-              provider,
-              state: ready ? 'ready' : 'error',
-              connected: true,
-              tabId: tab.id,
-              url: tab.url,
-              reason: ready ? undefined : '未检测到可用输入框，可能未登录、仍在加载或处于验证页面'
-            };
-          } catch (error) {
-            return {
-              provider,
-              state: 'error',
-              connected: true,
-              tabId: tab.id,
-              url: tab.url,
-              reason: error instanceof Error ? error.message : String(error)
-            };
+          const tabs = (await findProviderTabs(provider)).filter((tab) => Boolean(tab.id));
+          if (!tabs.length) return { provider, state: 'unknown', connected: false, reason: '网页未打开' };
+          // Exclude hidden private-game tabs when normal tabs exist, and prefer any ready tab.
+          const nonGameTabs: chrome.tabs.Tab[] = [];
+          for (const candidate of tabs) {
+            if (candidate.id && !await isPrivateGameTab(candidate.id, provider)) nonGameTabs.push(candidate);
           }
+          const orderedTabs = nonGameTabs.length ? nonGameTabs : tabs;
+          let fallbackError: { tab: chrome.tabs.Tab; reason: string } | undefined;
+          for (const tab of orderedTabs.slice(0, 4)) {
+            try {
+              const response = await Promise.race([
+                sendProviderMessage(tab.id!, provider, { type: 'PROVIDER_PING' }) as Promise<{ success?: boolean } | undefined>,
+                new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 2500))
+              ]);
+              if (response?.success === true) {
+                return { provider, state: 'ready', connected: true, tabId: tab.id, url: tab.url };
+              }
+              fallbackError ??= { tab, reason: '未检测到可用输入框，可能未登录、仍在加载或处于验证页面' };
+            } catch (error) {
+              fallbackError ??= { tab, reason: error instanceof Error ? error.message : String(error) };
+            }
+          }
+          return {
+            provider,
+            state: 'error',
+            connected: true,
+            tabId: fallbackError?.tab.id ?? orderedTabs[0].id,
+            url: fallbackError?.tab.url ?? orderedTabs[0].url,
+            reason: fallbackError?.reason ?? '未检测到可用输入框'
+          };
         }));
         return { success: true, statuses };
       }
       case 'OPEN_PROVIDER': {
-        const tab = await ensureProviderTab(message.provider as ProviderId);
+        const provider = message.provider as ProviderId;
+        if (message.focus) {
+          const existing = (await findProviderTabs(provider))[0];
+          if (existing?.id) {
+            const updated = await chrome.tabs.update(existing.id, { active: true });
+            if (updated?.windowId !== undefined) await chrome.windows.update(updated.windowId, { focused: true }).catch(() => undefined);
+            return { success: true, tabId: existing.id, url: existing.url };
+          }
+          const homeUrl = providerById[provider]?.homeUrl;
+          if (!homeUrl) throw new Error(`${provider} 尚未接入`);
+          const created = await chrome.tabs.create({ url: homeUrl, active: true });
+          if (created.id) await markManagedTab(created.id, provider);
+          return { success: true, tabId: created.id, url: created.url };
+        }
+        const tab = await ensureProviderTab(provider);
         return { success: true, tabId: tab.id, url: tab.url };
       }
       case 'OPEN_FULLSCREEN': {

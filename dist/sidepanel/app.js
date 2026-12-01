@@ -4115,6 +4115,7 @@ var PROVIDERS = [
     id: "doubao",
     label: "\u8C46\u5305",
     enabled: true,
+    category: "chat",
     homeUrl: "https://www.doubao.com/chat",
     urlPatterns: ["https://www.doubao.com/chat*", "https://www.doubao.com/*"],
     colorClass: "provider-doubao",
@@ -4124,6 +4125,7 @@ var PROVIDERS = [
     id: "deepseek",
     label: "DeepSeek",
     enabled: true,
+    category: "chat",
     homeUrl: "https://chat.deepseek.com/",
     urlPatterns: ["https://chat.deepseek.com/*"],
     colorClass: "provider-deepseek",
@@ -4133,6 +4135,7 @@ var PROVIDERS = [
     id: "kimi",
     label: "Kimi",
     enabled: true,
+    category: "chat",
     homeUrl: "https://www.kimi.com/",
     urlPatterns: ["https://www.kimi.com/*"],
     colorClass: "provider-kimi",
@@ -4142,6 +4145,7 @@ var PROVIDERS = [
     id: "qwen",
     label: "\u5343\u95EE",
     enabled: true,
+    category: "chat",
     homeUrl: "https://www.qianwen.com/",
     urlPatterns: ["https://www.qianwen.com/*"],
     colorClass: "provider-qwen",
@@ -4151,8 +4155,9 @@ var PROVIDERS = [
     id: "zhipu",
     label: "\u667A\u8C31\u6E05\u8A00",
     enabled: true,
-    homeUrl: "https://chatglm.cn/main/alltoolsdetail?lang=zh",
-    urlPatterns: ["https://chatglm.cn/*"],
+    category: "chat",
+    homeUrl: "https://chatglm.cn/",
+    urlPatterns: ["https://chatglm.cn/*", "https://original.chatglm.cn/*"],
     colorClass: "provider-zhipu",
     capabilities: { text: true, images: true, attachments: true, cancel: true }
   },
@@ -4160,6 +4165,7 @@ var PROVIDERS = [
     id: "gpt",
     label: "GPT",
     enabled: true,
+    category: "chat",
     homeUrl: "https://chatgpt.com/",
     urlPatterns: ["https://chatgpt.com/*"],
     colorClass: "provider-gpt",
@@ -4169,6 +4175,7 @@ var PROVIDERS = [
     id: "gemini",
     label: "Gemini",
     enabled: true,
+    category: "chat",
     homeUrl: "https://gemini.google.com/app",
     urlPatterns: ["https://gemini.google.com/*"],
     colorClass: "provider-gemini",
@@ -4178,6 +4185,7 @@ var PROVIDERS = [
     id: "grok",
     label: "Grok",
     enabled: true,
+    category: "chat",
     homeUrl: "https://grok.com/",
     urlPatterns: ["https://grok.com/*"],
     colorClass: "provider-grok",
@@ -4187,6 +4195,7 @@ var PROVIDERS = [
     id: "wenxin",
     label: "\u6587\u5FC3",
     enabled: true,
+    category: "chat",
     homeUrl: "https://wenxin.baidu.com/",
     urlPatterns: ["https://wenxin.baidu.com/*"],
     colorClass: "provider-wenxin",
@@ -4194,14 +4203,48 @@ var PROVIDERS = [
     capabilities: { text: true, images: false, attachments: false, cancel: true }
   },
   {
+    id: "yuanbao",
+    label: "\u5143\u5B9D",
+    enabled: true,
+    category: "chat",
+    homeUrl: "https://yuanbao.tencent.com/chat",
+    urlPatterns: ["https://yuanbao.tencent.com/*"],
+    colorClass: "provider-yuanbao",
+    iconFile: "yuanbao.png",
+    capabilities: { text: true, images: false, attachments: false, cancel: true }
+  },
+  {
     id: "minimax",
     label: "MiniMax",
     enabled: true,
+    category: "agent",
     homeUrl: "https://agent.minimax.cn/",
     urlPatterns: ["https://agent.minimax.cn/*"],
     colorClass: "provider-minimax",
     iconFile: "minimax.png",
     capabilities: { text: true, images: false, attachments: false, cancel: true }
+  },
+  {
+    id: "workbuddy",
+    label: "WorkBuddy",
+    enabled: true,
+    category: "agent",
+    homeUrl: "https://www.workbuddy.cn/app",
+    urlPatterns: ["https://www.workbuddy.cn/*", "https://workbuddy.cn/*"],
+    colorClass: "provider-workbuddy",
+    iconFile: "workbuddy.svg",
+    capabilities: { text: true, images: true, attachments: true, cancel: true }
+  },
+  {
+    id: "qwenwork",
+    label: "\u5343\u95EE\u529E\u516C",
+    enabled: true,
+    category: "agent",
+    homeUrl: "https://qwenwork.cn/app/",
+    urlPatterns: ["https://qwenwork.cn/*", "https://www.qwenwork.cn/*"],
+    colorClass: "provider-qwenwork",
+    iconFile: "qwenwork.svg",
+    capabilities: { text: true, images: true, attachments: true, cancel: true }
   }
 ];
 var providerById = Object.fromEntries(PROVIDERS.map((provider) => [provider.id, provider]));
@@ -4270,8 +4313,11 @@ var DEFAULT_STATE = {
     includeHuman: false,
     humanSeat: 0,
     maxQuestions: 8,
-    puzzleId: "random"
-  }
+    puzzleId: "ai_host",
+    aiPuzzleDifficulty: "medium"
+  },
+  archivedLeaderboardGames: [],
+  soupPuzzleHistory: []
 };
 function createConversationSession(mode) {
   const now = Date.now();
@@ -4321,6 +4367,10 @@ function migrateLegacy(legacy) {
     activeConversationIds: { qa: qa.id, roundtable: roundtable.id, expert: expert.id }
   };
 }
+function normalizeSoupSetup(stored) {
+  if (!stored) return structuredClone(DEFAULT_STATE.soupSetup);
+  return stored.puzzleId === "ai_host" || stored.puzzleId === "custom" ? stored : { ...stored, puzzleId: "ai_host" };
+}
 function normalizeLoadedState(stored) {
   const activeMode = stored.activeMode === "fog_council" ? "clocktower" : stored.activeMode ?? "qa";
   const legacyDisabledAcceleration = stored.settings?.replyAcceleration === false && !stored.settings?.replyAccelerationMode;
@@ -4357,7 +4407,9 @@ function normalizeLoadedState(stored) {
     undercoverSetup: stored.undercoverSetup ?? structuredClone(DEFAULT_STATE.undercoverSetup),
     soupGames: stored.soupGames ?? [],
     activeSoupGameId: stored.activeSoupGameId,
-    soupSetup: stored.soupSetup ?? structuredClone(DEFAULT_STATE.soupSetup)
+    soupSetup: normalizeSoupSetup(stored.soupSetup),
+    archivedLeaderboardGames: Array.isArray(stored.archivedLeaderboardGames) ? stored.archivedLeaderboardGames : [],
+    soupPuzzleHistory: Array.isArray(stored.soupPuzzleHistory) ? stored.soupPuzzleHistory : []
   };
 }
 async function loadState() {
@@ -4724,90 +4776,6 @@ function clocktowerViewerEvents(game, spectatorGodView = false) {
   });
 }
 
-// src/game/soup/puzzles.ts
-var BUILTIN_SOUP_PUZZLES = [
-  {
-    id: "soup-01",
-    title: "\u534A\u6839\u706B\u67F4",
-    difficulty: "easy",
-    surface: "\u6C99\u6F20\u4E2D\u592E\u53D1\u73B0\u4E00\u540D\u65C5\u4EBA\u5012\u5728\u6C99\u5730\u4E0A\u6B7B\u53BB\uFF0C\u8EAB\u8FB9\u6CA1\u6709\u811A\u5370\uFF0C\u624B\u91CC\u7D27\u7D27\u6525\u7740\u534A\u6839\u706B\u67F4\u3002\u8BF7\u95EE\u53D1\u751F\u4E86\u4EC0\u4E48\uFF1F",
-    truth: "\u65C5\u4EBA\u539F\u672C\u548C\u51E0\u540D\u540C\u4F34\u4E58\u5750\u70ED\u6C14\u7403\u8DE8\u8D8A\u6C99\u6F20\u3002\u70ED\u6C14\u7403\u7A81\u53D1\u6F0F\u6C14\u4E0B\u5760\uFF0C\u629B\u7A7A\u6240\u6709\u884C\u674E\u540E\u4ECD\u8D85\u91CD\u4E00\u4EBA\uFF0C\u4F17\u4EBA\u51B3\u5B9A\u62BD\u7B7E\uFF08\u628A\u4E00\u6839\u706B\u67F4\u63B0\u65AD\uFF0C\u62BD\u5230\u534A\u6839\u77ED\u706B\u67F4\u7684\u4EBA\u8DF3\u4E0B\u727A\u7272\u4EE5\u4FDD\u5168\u5176\u4ED6\u4EBA\uFF09\u3002\u4ED6\u4E0D\u5E78\u62BD\u4E2D\u4E86\u90A3\u534A\u6839\u77ED\u706B\u67F4\uFF0C\u4ECE\u9AD8\u7A7A\u8DF3\u4E0B\u8EAB\u4EA1\uFF0C\u6240\u4EE5\u5468\u56F4\u6CA1\u6709\u811A\u5370\u3002",
-    keyClues: ["\u4E58\u5750\u70ED\u6C14\u7403/\u98DE\u884C\u5668", "\u8D85\u91CD/\u6545\u969C\u4E0B\u5760", "\u62BD\u7B7E\u51B3\u5B9A\u8C01\u8DF3\u4E0B\u727A\u7272"]
-  },
-  {
-    id: "soup-02",
-    title: "\u9152\u5427\u91CC\u7684\u4E00\u676F\u6C34",
-    difficulty: "easy",
-    surface: "\u4E00\u540D\u7537\u5B50\u8D70\u8FDB\u9152\u5427\u5411\u9152\u4FDD\u8981\u4E00\u676F\u6C34\u3002\u9152\u4FDD\u7A81\u7136\u4ECE\u67DC\u53F0\u4E0B\u638F\u51FA\u4E00\u628A\u730E\u67AA\u5BF9\u51C6\u4E86\u4ED6\u3002\u7537\u5B50\u6123\u4E86\u4E00\u4E0B\uFF0C\u7ADF\u7136\u5FAE\u7B11\u7740\u8BF4\u201C\u8C22\u8C22\u201D\uFF0C\u7136\u540E\u8F6C\u8EAB\u79BB\u5F00\u4E86\u3002\u4E3A\u4EC0\u4E48\uFF1F",
-    truth: "\u7537\u5B50\u662F\u56E0\u4E3A\u4E25\u91CD\u6253\u55DD\u4E0D\u6B62\u624D\u8D70\u8FDB\u9152\u5427\u60F3\u559D\u6C34\u6B62\u55DD\u3002\u9152\u4FDD\u542C\u51FA\u4E86\u4ED6\u6253\u55DD\uFF0C\u51B3\u5B9A\u7528\u7A81\u7136\u60CA\u5413\u7684\u65B9\u6CD5\u5E2E\u4ED6\u6CBB\u597D\u6253\u55DD\uFF0C\u4E8E\u662F\u638F\u51FA\uFF08\u672A\u4E0A\u819B\u7684\uFF09\u730E\u67AA\u5413\u4E86\u4ED6\u4E00\u8DF3\u3002\u7537\u5B50\u7684\u6253\u55DD\u77AC\u95F4\u505C\u4E86\uFF0C\u4E0D\u518D\u9700\u8981\u6C34\uFF0C\u4FBF\u9053\u8C22\u79BB\u5F00\u3002",
-    keyClues: ["\u7537\u5B50\u5728\u6253\u55DD", "\u9152\u4FDD\u7528\u60CA\u5413\u5E2E\u4ED6\u6B62\u55DD", "\u6253\u55DD\u6CBB\u597D\u4E86\u6240\u4EE5\u4E0D\u9700\u8981\u6C34\u5E76\u9053\u8C22"]
-  },
-  {
-    id: "soup-03",
-    title: "\u96A7\u9053\u91CC\u7684\u7EDD\u671B",
-    difficulty: "medium",
-    surface: "\u4E00\u540D\u7537\u5B50\u5750\u706B\u8F66\u7ECF\u8FC7\u4E00\u6761\u6F06\u9ED1\u7684\u96A7\u9053\uFF0C\u706B\u8F66\u521A\u9A76\u51FA\u96A7\u9053\uFF0C\u4EBA\u4EEC\u5374\u53D1\u73B0\u4ED6\u5DF2\u7ECF\u5D29\u6E83\u7EDD\u671B\u4E86\u3002\u5982\u679C\u4ED6\u5F53\u65F6\u5750\u5728\u9760\u8FC7\u9053\u800C\u4E0D\u662F\u9760\u7A97\uFF0C\u4E5F\u8BB8\u60B2\u5267\u5C31\u4E0D\u4F1A\u90A3\u4E48\u5FEB\u53D1\u751F\u3002\u5230\u5E95\u600E\u4E48\u56DE\u4E8B\uFF1F",
-    truth: "\u7537\u5B50\u539F\u672C\u53CC\u76EE\u5931\u660E\u591A\u5E74\uFF0C\u521A\u5728\u5927\u57CE\u5E02\u505A\u5B8C\u9AD8\u6602\u7684\u590D\u660E\u624B\u672F\u62C6\u4E0B\u7EB1\u5E03\u5750\u706B\u8F66\u56DE\u5BB6\u3002\u4ED6\u521A\u7741\u773C\u91CD\u89C1\u5149\u660E\u6CA1\u591A\u4E45\uFF0C\u706B\u8F66\u7A81\u7136\u9A76\u5165\u5B8C\u5168\u6F06\u9ED1\u7684\u96A7\u9053\uFF0C\u5468\u56F4\u8FD8\u6CA1\u6765\u5F97\u53CA\u5F00\u706F\uFF0C\u4ED6\u6CA1\u610F\u8BC6\u5230\u662F\u8FDB\u4E86\u96A7\u9053\uFF0C\u8BEF\u4EE5\u4E3A\u624B\u672F\u5931\u8D25\u81EA\u5DF1\u518D\u6B21\u6C38\u4E45\u5931\u660E\u4E86\uFF0C\u56E0\u800C\u77AC\u95F4\u7CBE\u795E\u5D29\u6E83\u3002",
-    keyClues: ["\u539F\u672C\u662F\u76F2\u4EBA", "\u521A\u505A\u5B8C\u590D\u660E\u773C\u79D1\u624B\u672F", "\u706B\u8F66\u8FDB\u96A7\u9053\u53D8\u9ED1\u8BEF\u4EE5\u4E3A\u518D\u6B21\u5931\u660E"]
-  },
-  {
-    id: "soup-04",
-    title: "\u968F\u624B\u5173\u706F",
-    difficulty: "easy",
-    surface: "\u8001\u5F20\u7761\u89C9\u524D\u50CF\u5F80\u5E38\u4E00\u6837\u968F\u624B\u5173\u6389\u4E86\u623F\u95F4\u91CC\u7684\u706F\u3002\u7B2C\u4E8C\u5929\u65E9\u4E0A\u4ED6\u6253\u5F00\u6536\u97F3\u673A\u542C\u65B0\u95FB\uFF0C\u77AC\u95F4\u762B\u5750\u5728\u5730\u4E0A\u6094\u6068\u4E07\u5206\u3002\u53D1\u751F\u4E86\u4EC0\u4E48\uFF1F",
-    truth: "\u8001\u5F20\u662F\u6D77\u8FB9\u706F\u5854\u7684\u5B88\u5854\u4EBA\u3002\u90A3\u4E00\u665A\u6D77\u4E0A\u8D77\u4E86\u5927\u96FE\uFF0C\u4ED6\u5728\u79BB\u5F00\u503C\u73ED\u5BA4\u53BB\u7761\u89C9\u65F6\u4E60\u60EF\u6027\u5730\u987A\u624B\u628A\u706F\u5854\u7684\u4E3B\u7167\u660E\u5F00\u5173\u4E5F\u5173\u6389\u4E86\uFF0C\u5BFC\u81F4\u591C\u822A\u5BA2\u8F6E\u5931\u53BB\u822A\u6807\u89E6\u7901\u9047\u96BE\u3002",
-    keyClues: ["\u8EAB\u4EFD\u662F\u706F\u5854\u770B\u5B88\u5458", "\u5173\u6389\u7684\u662F\u706F\u5854\u4FE1\u53F7\u706F", "\u5BFC\u81F4\u591C\u95F4\u8239\u53EA\u89E6\u7901\u4E8B\u6545"]
-  },
-  {
-    id: "soup-05",
-    title: "\u5348\u591C\u65E0\u58F0\u7535\u8BDD",
-    difficulty: "medium",
-    surface: "\u51FA\u5DEE\u4F4F\u9152\u5E97\u7684\u674E\u5148\u751F\u51CC\u6668\u4E24\u70B9\u62E8\u901A\u4E86\u9694\u58C1\u623F\u95F4\u7684\u7535\u8BDD\uFF0C\u7B49\u5BF9\u65B9\u63A5\u8D77\u5582\u4E86\u4E00\u58F0\u540E\uFF0C\u674E\u5148\u751F\u4E00\u53E5\u8BDD\u6CA1\u8BF4\u5C31\u76F4\u63A5\u6302\u65AD\uFF0C\u7136\u540E\u5FC3\u6EE1\u610F\u8DB3\u5730\u7761\u7740\u4E86\u3002\u4E3A\u4EC0\u4E48\uFF1F",
-    truth: "\u9152\u5E97\u9694\u97F3\u5F88\u5DEE\uFF0C\u9694\u58C1\u623F\u5BA2\u9707\u8033\u6B32\u804B\u7684\u547C\u565C\u58F0\u5435\u5F97\u674E\u5148\u751F\u5F7B\u591C\u96BE\u7720\u3002\u674E\u5148\u751F\u6253\u8FC7\u53BB\u628A\u9694\u58C1\u623F\u5BA2\u5435\u9192\uFF0C\u8D81\u5BF9\u65B9\u521A\u9192\u8FD8\u6CA1\u91CD\u65B0\u6253\u547C\u565C\u7684\u5B89\u9759\u7A7A\u6863\uFF0C\u81EA\u5DF1\u62A2\u5148\u5165\u7761\u4E86\u3002",
-    keyClues: ["\u9694\u58C1\u6253\u547C\u565C\u592A\u5435", "\u9152\u5E97\u9694\u97F3\u5DEE\u7761\u4E0D\u7740", "\u6253\u7535\u8BDD\u628A\u5BF9\u65B9\u53EB\u9192\u4E2D\u65AD\u547C\u565C\u58F0\u4EE5\u4FBF\u81EA\u5DF1\u5148\u7761\u7740"]
-  },
-  {
-    id: "soup-06",
-    title: "\u96E8\u591C\u7684\u51B0\u5757",
-    difficulty: "medium",
-    surface: "\u5BC6\u95ED\u7684\u4E66\u623F\u91CC\u53D1\u73B0\u4E00\u4EBA\u60AC\u6881\u8EAB\u4EA1\uFF0C\u811A\u4E0B\u79BB\u5730\u534A\u7C73\uFF0C\u623F\u95F4\u91CC\u6CA1\u6709\u4EFB\u4F55\u51F3\u5B50\u6216\u7BB1\u5B50\uFF0C\u53EA\u6709\u5730\u677F\u4E0A\u6709\u4E00\u5927\u6EE9\u6E05\u6C34\u3002\u4ED6\u662F\u600E\u4E48\u4E0A\u53BB\u7684\uFF1F",
-    truth: "\u4ED6\u642C\u6765\u4E86\u4E00\u5927\u5757\u575A\u56FA\u7684\u539A\u51B0\u5757\u57AB\u5728\u811A\u4E0B\u5B8C\u6210\u60AC\u6881\uFF0C\u968F\u7740\u65F6\u95F4\u63A8\u79FB\uFF0C\u811A\u4E0B\u7684\u51B0\u5757\u5B8C\u5168\u878D\u5316\u6210\u4E86\u4E00\u6EE9\u6C34\uFF0C\u6240\u4EE5\u73B0\u573A\u627E\u4E0D\u5230\u57AB\u811A\u7269\u3002",
-    keyClues: ["\u8E29\u5728\u539A\u51B0\u5757\u4E0A", "\u51B0\u5757\u878D\u5316\u6210\u4E86\u5730\u677F\u4E0A\u7684\u6C34"]
-  },
-  {
-    id: "soup-07",
-    title: "\u8349\u5730\u4E0A\u7684\u91CD\u80CC\u5305",
-    difficulty: "easy",
-    surface: "\u7A7A\u65F7\u7684\u7267\u573A\u8349\u5730\u4E0A\u8EBA\u7740\u4E00\u540D\u8EAB\u4EA1\u7684\u6781\u9650\u8FD0\u52A8\u7231\u597D\u8005\uFF0C\u80CC\u4E0A\u80CC\u7740\u4E00\u4E2A\u9F13\u9F13\u56CA\u56CA\u3001\u5B8C\u597D\u65E0\u635F\u5374\u4ECE\u672A\u6253\u5F00\u8FC7\u7684\u80CC\u5305\u3002\u53D1\u751F\u4E86\u4EC0\u4E48\uFF1F",
-    truth: "\u4ED6\u80CC\u7740\u7684\u4E0D\u662F\u666E\u901A\u65C5\u884C\u5305\uFF0C\u800C\u662F\u8DF3\u4F1E\u7528\u7684\u964D\u843D\u4F1E\u5305\u3002\u4ED6\u5728\u9AD8\u7A7A\u8DF3\u4F1E\u65F6\u4E3B\u4F1E\u548C\u5907\u7528\u4F1E\u673A\u5173\u5361\u6B7B\u672A\u80FD\u6253\u5F00\uFF0C\u76F4\u63A5\u5760\u843D\u5230\u7267\u573A\u4E0A\u3002",
-    keyClues: ["\u80CC\u5305\u5176\u5B9E\u662F\u964D\u843D\u4F1E", "\u8DF3\u4F1E\u65F6\u964D\u843D\u4F1E\u6CA1\u6709\u6253\u5F00\u5760\u843D"]
-  },
-  {
-    id: "soup-08",
-    title: "\u6C89\u9ED8\u7684\u76EE\u51FB\u8005",
-    difficulty: "hard",
-    surface: "\u73E0\u5B9D\u6536\u85CF\u5BB6\u5728\u5BB6\u4E2D\u88AB\u76D7\uFF0C\u5C0F\u5077\u5728\u6F06\u9ED1\u7684\u5BA2\u5385\u91CC\u542C\u5230\u9ED1\u6697\u4E2D\u6709\u4EBA\u53CD\u590D\u51B7\u51B7\u5730\u8BF4\uFF1A\u201C\u6211\u770B\u89C1\u4F60\u4E86\uFF0C\u5927\u536B\u3002\u201D\u5C0F\u5077\u5413\u5F97\u56DB\u5904\u641C\u5BFB\u5374\u6CA1\u627E\u5230\u534A\u4E2A\u4EBA\u5F71\uFF0C\u6700\u7EC8\u4ED3\u7687\u9003\u8D70\u3002\u8BF4\u8BDD\u7684\u662F\u8C01\uFF0C\u4E3A\u4EC0\u4E48\u53EB\u5927\u536B\uFF1F",
-    truth: "\u8BF4\u8BDD\u7684\u662F\u6536\u85CF\u5BB6\u517B\u5728\u7B3C\u5B50\u91CC\u7684\u9E66\u9E49\u3002\u800C\u201C\u5927\u536B\u201D\u5E76\u4E0D\u662F\u5C0F\u5077\u7684\u540D\u5B57\uFF0C\u800C\u662F\u90A3\u53EA\u9E66\u9E49\u81EA\u5DF1\u7684\u540D\u5B57\uFF08\u4E3B\u4EBA\u5E73\u65F6\u5E38\u5BF9\u9E66\u9E49\u8BF4\u201C\u6211\u770B\u89C1\u4F60\u4E86\uFF0C\u5927\u536B\u201D\uFF09\uFF0C\u505A\u8D3C\u5FC3\u865A\u7684\u5C0F\u5077\u5728\u9ED1\u6697\u4E2D\u8BEF\u4EE5\u4E3A\u6697\u5904\u6709\u4EBA\u8BC6\u7834\u4E86\u81EA\u5DF1\u3002",
-    keyClues: ["\u8BF4\u8BDD\u7684\u662F\u4E00\u53EA\u9E66\u9E49", "\u5927\u536B\u662F\u9E66\u9E49\u7684\u540D\u5B57\u800C\u975E\u5C0F\u5077\u540D\u5B57", "\u9ED1\u6697\u4E2D\u5C0F\u5077\u8BEF\u4EE5\u4E3A\u88AB\u771F\u4EBA\u53D1\u73B0"]
-  },
-  {
-    id: "soup-09",
-    title: "\u5947\u602A\u7684\u7535\u68AF\u4E60\u60EF",
-    difficulty: "easy",
-    surface: "\u4F4F\u5728 20 \u697C\u7684\u5C0F\u6797\u6BCF\u5929\u65E9\u4E0A\u51FA\u95E8\u90FD\u76F4\u63A5\u5750\u7535\u68AF\u4ECE 20 \u697C\u4E0B\u5230 1 \u697C\uFF1B\u4F46\u665A\u4E0A\u56DE\u5BB6\u65F6\uFF0C\u9664\u975E\u4E0B\u96E8\u5929\u6216\u8005\u7535\u68AF\u91CC\u6709\u522B\u4EBA\uFF0C\u5426\u5219\u4ED6\u603B\u662F\u5750\u5230 12 \u697C\u5C31\u51FA\u7535\u68AF\uFF0C\u518D\u722C 8 \u5C42\u697C\u68AF\u56DE\u5BB6\u3002\u4E3A\u4EC0\u4E48\uFF1F",
-    truth: "\u5C0F\u6797\u8EAB\u6750\u975E\u5E38\u77EE\u5C0F\uFF08\u6216\u662F\u4E2A\u5E74\u5E7C\u7684\u5C0F\u5B69\uFF09\uFF0C\u591F\u4E0D\u5230\u7535\u68AF\u9AD8\u5904\u7684 20 \u697C\u6309\u94AE\uFF0C\u6700\u9AD8\u53EA\u80FD\u6309\u5230 12 \u697C\uFF1B\u65E9\u4E0A 1 \u697C\u6309\u94AE\u5728\u6700\u5E95\u4E0B\u4ED6\u591F\u5F97\u7740\uFF0C\u4E0B\u96E8\u5929\u4ED6\u624B\u91CC\u5E26\u4E86\u957F\u67C4\u96E8\u4F1E\u53EF\u4EE5\u6345\u5230 20 \u697C\u6309\u94AE\uFF0C\u6709\u522B\u4EBA\u540C\u4E58\u65F6\u5219\u53EF\u4EE5\u8BF7\u522B\u4EBA\u5E2E\u5FD9\u6309\u3002",
-    keyClues: ["\u8EAB\u9AD8\u592A\u77EE/\u662F\u5C0F\u5B69\u591F\u4E0D\u5230\u9AD8\u5904\u6309\u94AE", "1\u697C\u6309\u94AE\u5728\u6700\u4E0B\u65B9\u80FD\u6309\u5230", "\u4E0B\u96E8\u5929\u7528\u96E8\u4F1E\u5E2E\u5FD9\u6309\u6216\u8BF7\u540C\u4E58\u4EBA\u4EE3\u6309"]
-  },
-  {
-    id: "soup-10",
-    title: "\u5E86\u529F\u5BB4\u4E0A\u7684\u5C16\u53EB",
-    difficulty: "hard",
-    surface: "\u6D77\u96BE\u83B7\u6551\u534A\u5E74\u540E\uFF0C\u8239\u5458\u5C0F\u9648\u5728\u4E00\u5BB6\u9AD8\u7EA7\u6D77\u9C9C\u9910\u5385\u5403\u5230\u4E00\u9053\u62DB\u724C\u201C\u6D77\u9E25\u8089\u6C64\u201D\uFF0C\u521A\u5C1D\u4E86\u4E00\u53E3\uFF0C\u4ED6\u7A81\u7136\u8138\u8272\u60E8\u767D\u51B2\u51FA\u9910\u5385\u5927\u54ED\u3002\u4E3A\u4EC0\u4E48\uFF1F",
-    truth: "\u534A\u5E74\u524D\u6D77\u96BE\u6F02\u6D41\u5728\u6551\u751F\u8247\u4E0A\u65AD\u7CAE\u65F6\uFF0C\u4E00\u4F4D\u865A\u5F31\u7684\u540C\u4F34\u5728\u591C\u91CC\u9012\u7ED9\u4ED6\u4E00\u7897\u8089\u6C64\uFF0C\u9A97\u4ED6\u8BF4\u81EA\u5DF1\u6293\u5230\u4E86\u4E00\u53EA\u6D77\u9E25\u7096\u4E86\u6C64\u8BA9\u4ED6\u6D3B\u4E0B\u53BB\uFF0C\u968F\u540E\u90A3\u4F4D\u540C\u4F34\u4FBF\u56E0\u4F24\u91CD\u53BB\u4E16\u4E86\u3002\u5982\u4ECA\u5C0F\u9648\u7B2C\u4E00\u6B21\u5403\u5230\u771F\u6B63\u7684\u6D77\u9E25\u8089\uFF0C\u53D1\u73B0\u5473\u9053\u4E0E\u5F53\u5E74\u5B8C\u5168\u4E0D\u540C\uFF0C\u8FD9\u624D\u610F\u8BC6\u5230\u5F53\u5E74\u540C\u4F34\u662F\u7528\u81EA\u5DF1\u7684\u8840\u8089\u6551\u6D3B\u4E86\u4ED6\u3002",
-    keyClues: ["\u6D77\u96BE\u6F02\u6D41\u65AD\u7CAE\u65F6\u540C\u4F34\u66FE\u7ED9\u4ED6\u5403\u6240\u8C13\u7684\u6D77\u9E25\u8089", "\u5982\u4ECA\u5403\u5230\u771F\u6D77\u9E25\u8089\u53D1\u73B0\u5473\u9053\u5B8C\u5168\u4E0D\u540C", "\u610F\u8BC6\u5230\u5F53\u5E74\u540C\u4F34\u727A\u7272\u81EA\u5DF1\u6551\u4E86\u4ED6"]
-  }
-];
-
 // src/shared/leaderboard.ts
 function emptyEntry(provider) {
   return {
@@ -4830,119 +4798,123 @@ function emptyEntry(provider) {
     }
   };
 }
+function extractArchivedLeaderboardGame(gameType, game) {
+  if (game.status !== "ended" || !game.winner) return void 0;
+  const participants = [];
+  if (gameType === "werewolf") {
+    const ww = game;
+    for (const player of ww.players) {
+      if (player.controller !== "ai" || !player.providerId) continue;
+      participants.push({
+        provider: player.providerId,
+        won: player.faction === ww.winner,
+        isDeception: player.faction === "wolf",
+        countSurvival: true,
+        survived: player.lifeState === "alive"
+      });
+    }
+  } else if (gameType === "clocktower") {
+    const ct = game;
+    for (const player of ct.players) {
+      if (player.controller !== "ai" || !player.providerId) continue;
+      participants.push({
+        provider: player.providerId,
+        won: player.alignment === ct.winner,
+        isDeception: player.alignment === "evil",
+        countSurvival: true,
+        survived: player.alive
+      });
+    }
+  } else if (gameType === "undercover") {
+    const uc = game;
+    for (const player of uc.players) {
+      if (player.controller !== "ai" || !player.providerId) continue;
+      participants.push({
+        provider: player.providerId,
+        won: player.role === uc.winner,
+        isDeception: player.role === "undercover",
+        countSurvival: true,
+        survived: player.alive
+      });
+    }
+  } else if (gameType === "soup") {
+    const sp = game;
+    for (const participant of sp.participants) {
+      if (participant.controller !== "ai" || !participant.providerId) continue;
+      const isHost = participant.role === "host";
+      participants.push({
+        provider: participant.providerId,
+        won: isHost && sp.winner === "host" || !isHost && sp.winner === "detectives",
+        isDeception: isHost,
+        countSurvival: false,
+        survived: false
+      });
+    }
+  }
+  return {
+    gameId: game.id,
+    gameType,
+    endedAt: game.endedAt ?? game.updatedAt ?? Date.now(),
+    participants
+  };
+}
+function applyParticipantRecord(map, gameType, participant) {
+  const entry = map.get(participant.provider);
+  if (!entry) return;
+  entry.played += 1;
+  entry.byGame[gameType].played += 1;
+  if (participant.won) {
+    entry.wins += 1;
+    entry.byGame[gameType].wins += 1;
+  }
+  if (participant.isDeception) {
+    entry.deceptionPlayed += 1;
+    if (participant.won) entry.deceptionWins += 1;
+  } else {
+    entry.deductionPlayed += 1;
+    if (participant.won) entry.deductionWins += 1;
+  }
+  if (participant.countSurvival) {
+    entry.survivalTotal += 1;
+    if (participant.survived) entry.survived += 1;
+  }
+}
 function computeProviderLeaderboard(state2, filter = "all") {
   const map = /* @__PURE__ */ new Map();
   for (const p of PROVIDERS) map.set(p.id, emptyEntry(p.id));
   let totalFinishedGames = 0;
+  const seenGameIds = /* @__PURE__ */ new Set();
+  const recordSnapshot = (snapshot) => {
+    if (!snapshot || seenGameIds.has(snapshot.gameId)) return;
+    if (filter !== "all" && snapshot.gameType !== filter) return;
+    seenGameIds.add(snapshot.gameId);
+    totalFinishedGames += 1;
+    for (const participant of snapshot.participants) {
+      applyParticipantRecord(map, snapshot.gameType, participant);
+    }
+  };
   if (filter === "all" || filter === "werewolf") {
     for (const game of state2.werewolfGames ?? []) {
-      if (game.status !== "ended" || !game.winner) continue;
-      totalFinishedGames += 1;
-      for (const player of game.players) {
-        if (player.controller !== "ai" || !player.providerId) continue;
-        const entry = map.get(player.providerId);
-        if (!entry) continue;
-        const won = player.faction === game.winner;
-        const isDeception = player.faction === "wolf";
-        entry.played += 1;
-        entry.byGame.werewolf.played += 1;
-        if (won) {
-          entry.wins += 1;
-          entry.byGame.werewolf.wins += 1;
-        }
-        if (isDeception) {
-          entry.deceptionPlayed += 1;
-          if (won) entry.deceptionWins += 1;
-        } else {
-          entry.deductionPlayed += 1;
-          if (won) entry.deductionWins += 1;
-        }
-        entry.survivalTotal += 1;
-        if (player.lifeState === "alive") entry.survived += 1;
-      }
+      recordSnapshot(extractArchivedLeaderboardGame("werewolf", game));
     }
   }
   if (filter === "all" || filter === "clocktower") {
     for (const game of state2.clocktowerGames ?? []) {
-      if (game.status !== "ended" || !game.winner) continue;
-      totalFinishedGames += 1;
-      for (const player of game.players) {
-        if (player.controller !== "ai" || !player.providerId) continue;
-        const entry = map.get(player.providerId);
-        if (!entry) continue;
-        const won = player.alignment === game.winner;
-        const isDeception = player.alignment === "evil";
-        entry.played += 1;
-        entry.byGame.clocktower.played += 1;
-        if (won) {
-          entry.wins += 1;
-          entry.byGame.clocktower.wins += 1;
-        }
-        if (isDeception) {
-          entry.deceptionPlayed += 1;
-          if (won) entry.deceptionWins += 1;
-        } else {
-          entry.deductionPlayed += 1;
-          if (won) entry.deductionWins += 1;
-        }
-        entry.survivalTotal += 1;
-        if (player.alive) entry.survived += 1;
-      }
+      recordSnapshot(extractArchivedLeaderboardGame("clocktower", game));
     }
   }
   if (filter === "all" || filter === "undercover") {
     for (const game of state2.undercoverGames ?? []) {
-      if (game.status !== "ended" || !game.winner) continue;
-      totalFinishedGames += 1;
-      for (const player of game.players) {
-        if (player.controller !== "ai" || !player.providerId) continue;
-        const entry = map.get(player.providerId);
-        if (!entry) continue;
-        const won = player.role === game.winner;
-        const isDeception = player.role === "undercover";
-        entry.played += 1;
-        entry.byGame.undercover.played += 1;
-        if (won) {
-          entry.wins += 1;
-          entry.byGame.undercover.wins += 1;
-        }
-        if (isDeception) {
-          entry.deceptionPlayed += 1;
-          if (won) entry.deceptionWins += 1;
-        } else {
-          entry.deductionPlayed += 1;
-          if (won) entry.deductionWins += 1;
-        }
-        entry.survivalTotal += 1;
-        if (player.alive) entry.survived += 1;
-      }
+      recordSnapshot(extractArchivedLeaderboardGame("undercover", game));
     }
   }
   if (filter === "all" || filter === "soup") {
     for (const game of state2.soupGames ?? []) {
-      if (game.status !== "ended" || !game.winner) continue;
-      totalFinishedGames += 1;
-      for (const participant of game.participants) {
-        if (participant.controller !== "ai" || !participant.providerId) continue;
-        const entry = map.get(participant.providerId);
-        if (!entry) continue;
-        const isHost = participant.role === "host";
-        const won = isHost && game.winner === "host" || !isHost && game.winner === "detectives";
-        entry.played += 1;
-        entry.byGame.soup.played += 1;
-        if (won) {
-          entry.wins += 1;
-          entry.byGame.soup.wins += 1;
-        }
-        if (isHost) {
-          entry.deceptionPlayed += 1;
-          if (won) entry.deceptionWins += 1;
-        } else {
-          entry.deductionPlayed += 1;
-          if (won) entry.deductionWins += 1;
-        }
-      }
+      recordSnapshot(extractArchivedLeaderboardGame("soup", game));
     }
+  }
+  for (const archived of state2.archivedLeaderboardGames ?? []) {
+    recordSnapshot(archived);
   }
   const entries2 = [...map.values()].map((entry) => ({
     ...entry,
@@ -5101,6 +5073,275 @@ function undercoverViewerEvents(game, spectatorGodView = false) {
   });
 }
 
+// src/game/soup/puzzles.ts
+var BUILTIN_SOUP_PUZZLES = [
+  {
+    id: "soup-01",
+    title: "\u534A\u6839\u706B\u67F4",
+    difficulty: "easy",
+    surface: "\u6C99\u6F20\u4E2D\u592E\u53D1\u73B0\u4E00\u540D\u65C5\u4EBA\u5012\u5728\u6C99\u5730\u4E0A\u6B7B\u53BB\uFF0C\u8EAB\u8FB9\u6CA1\u6709\u811A\u5370\uFF0C\u624B\u91CC\u7D27\u7D27\u6525\u7740\u534A\u6839\u706B\u67F4\u3002\u8BF7\u95EE\u53D1\u751F\u4E86\u4EC0\u4E48\uFF1F",
+    truth: "\u65C5\u4EBA\u539F\u672C\u548C\u51E0\u540D\u540C\u4F34\u4E58\u5750\u70ED\u6C14\u7403\u8DE8\u8D8A\u6C99\u6F20\u3002\u70ED\u6C14\u7403\u7A81\u53D1\u6F0F\u6C14\u4E0B\u5760\uFF0C\u629B\u7A7A\u6240\u6709\u884C\u674E\u540E\u4ECD\u8D85\u91CD\u4E00\u4EBA\uFF0C\u4F17\u4EBA\u51B3\u5B9A\u62BD\u7B7E\uFF08\u628A\u4E00\u6839\u706B\u67F4\u63B0\u65AD\uFF0C\u62BD\u5230\u534A\u6839\u77ED\u706B\u67F4\u7684\u4EBA\u8DF3\u4E0B\u727A\u7272\u4EE5\u4FDD\u5168\u5176\u4ED6\u4EBA\uFF09\u3002\u4ED6\u4E0D\u5E78\u62BD\u4E2D\u4E86\u90A3\u534A\u6839\u77ED\u706B\u67F4\uFF0C\u4ECE\u9AD8\u7A7A\u8DF3\u4E0B\u8EAB\u4EA1\uFF0C\u6240\u4EE5\u5468\u56F4\u6CA1\u6709\u811A\u5370\u3002",
+    keyClues: ["\u4E58\u5750\u70ED\u6C14\u7403/\u98DE\u884C\u5668", "\u8D85\u91CD/\u6545\u969C\u4E0B\u5760", "\u62BD\u7B7E\u51B3\u5B9A\u8C01\u8DF3\u4E0B\u727A\u7272"]
+  },
+  {
+    id: "soup-02",
+    title: "\u9152\u5427\u91CC\u7684\u4E00\u676F\u6C34",
+    difficulty: "easy",
+    surface: "\u4E00\u540D\u7537\u5B50\u8D70\u8FDB\u9152\u5427\u5411\u9152\u4FDD\u8981\u4E00\u676F\u6C34\u3002\u9152\u4FDD\u7A81\u7136\u4ECE\u67DC\u53F0\u4E0B\u638F\u51FA\u4E00\u628A\u730E\u67AA\u5BF9\u51C6\u4E86\u4ED6\u3002\u7537\u5B50\u6123\u4E86\u4E00\u4E0B\uFF0C\u7ADF\u7136\u5FAE\u7B11\u7740\u8BF4\u201C\u8C22\u8C22\u201D\uFF0C\u7136\u540E\u8F6C\u8EAB\u79BB\u5F00\u4E86\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u7537\u5B50\u662F\u56E0\u4E3A\u4E25\u91CD\u6253\u55DD\u4E0D\u6B62\u624D\u8D70\u8FDB\u9152\u5427\u60F3\u559D\u6C34\u6B62\u55DD\u3002\u9152\u4FDD\u542C\u51FA\u4E86\u4ED6\u6253\u55DD\uFF0C\u51B3\u5B9A\u7528\u7A81\u7136\u60CA\u5413\u7684\u65B9\u6CD5\u5E2E\u4ED6\u6CBB\u597D\u6253\u55DD\uFF0C\u4E8E\u662F\u638F\u51FA\uFF08\u672A\u4E0A\u819B\u7684\uFF09\u730E\u67AA\u5413\u4E86\u4ED6\u4E00\u8DF3\u3002\u7537\u5B50\u7684\u6253\u55DD\u77AC\u95F4\u505C\u4E86\uFF0C\u4E0D\u518D\u9700\u8981\u6C34\uFF0C\u4FBF\u9053\u8C22\u79BB\u5F00\u3002",
+    keyClues: ["\u7537\u5B50\u5728\u6253\u55DD", "\u9152\u4FDD\u7528\u60CA\u5413\u5E2E\u4ED6\u6B62\u55DD", "\u6253\u55DD\u6CBB\u597D\u4E86\u6240\u4EE5\u4E0D\u9700\u8981\u6C34\u5E76\u9053\u8C22"]
+  },
+  {
+    id: "soup-03",
+    title: "\u96A7\u9053\u91CC\u7684\u7EDD\u671B",
+    difficulty: "medium",
+    surface: "\u4E00\u540D\u7537\u5B50\u5750\u706B\u8F66\u7ECF\u8FC7\u4E00\u6761\u6F06\u9ED1\u7684\u96A7\u9053\uFF0C\u706B\u8F66\u521A\u9A76\u51FA\u96A7\u9053\uFF0C\u4EBA\u4EEC\u5374\u53D1\u73B0\u4ED6\u5DF2\u7ECF\u5D29\u6E83\u7EDD\u671B\u4E86\u3002\u5982\u679C\u4ED6\u5F53\u65F6\u5750\u5728\u9760\u8FC7\u9053\u800C\u4E0D\u662F\u9760\u7A97\uFF0C\u4E5F\u8BB8\u60B2\u5267\u5C31\u4E0D\u4F1A\u90A3\u4E48\u5FEB\u53D1\u751F\u3002\u5230\u5E95\u600E\u4E48\u56DE\u4E8B\uFF1F",
+    truth: "\u7537\u5B50\u539F\u672C\u53CC\u76EE\u5931\u660E\u591A\u5E74\uFF0C\u521A\u5728\u5927\u57CE\u5E02\u505A\u5B8C\u9AD8\u6602\u7684\u590D\u660E\u624B\u672F\u62C6\u4E0B\u7EB1\u5E03\u5750\u706B\u8F66\u56DE\u5BB6\u3002\u4ED6\u521A\u7741\u773C\u91CD\u89C1\u5149\u660E\u6CA1\u591A\u4E45\uFF0C\u706B\u8F66\u7A81\u7136\u9A76\u5165\u5B8C\u5168\u6F06\u9ED1\u7684\u96A7\u9053\uFF0C\u5468\u56F4\u8FD8\u6CA1\u6765\u5F97\u53CA\u5F00\u706F\uFF0C\u4ED6\u6CA1\u610F\u8BC6\u5230\u662F\u8FDB\u4E86\u96A7\u9053\uFF0C\u8BEF\u4EE5\u4E3A\u624B\u672F\u5931\u8D25\u81EA\u5DF1\u518D\u6B21\u6C38\u4E45\u5931\u660E\u4E86\uFF0C\u56E0\u800C\u77AC\u95F4\u7CBE\u795E\u5D29\u6E83\u3002",
+    keyClues: ["\u539F\u672C\u662F\u76F2\u4EBA", "\u521A\u505A\u5B8C\u590D\u660E\u773C\u79D1\u624B\u672F", "\u706B\u8F66\u8FDB\u96A7\u9053\u53D8\u9ED1\u8BEF\u4EE5\u4E3A\u518D\u6B21\u5931\u660E"]
+  },
+  {
+    id: "soup-04",
+    title: "\u968F\u624B\u5173\u706F",
+    difficulty: "easy",
+    surface: "\u8001\u5F20\u7761\u89C9\u524D\u50CF\u5F80\u5E38\u4E00\u6837\u968F\u624B\u5173\u6389\u4E86\u623F\u95F4\u91CC\u7684\u706F\u3002\u7B2C\u4E8C\u5929\u65E9\u4E0A\u4ED6\u6253\u5F00\u6536\u97F3\u673A\u542C\u65B0\u95FB\uFF0C\u77AC\u95F4\u762B\u5750\u5728\u5730\u4E0A\u6094\u6068\u4E07\u5206\u3002\u53D1\u751F\u4E86\u4EC0\u4E48\uFF1F",
+    truth: "\u8001\u5F20\u662F\u6D77\u8FB9\u706F\u5854\u7684\u5B88\u5854\u4EBA\u3002\u90A3\u4E00\u665A\u6D77\u4E0A\u8D77\u4E86\u5927\u96FE\uFF0C\u4ED6\u5728\u79BB\u5F00\u503C\u73ED\u5BA4\u53BB\u7761\u89C9\u65F6\u4E60\u60EF\u6027\u5730\u987A\u624B\u628A\u706F\u5854\u7684\u4E3B\u7167\u660E\u5F00\u5173\u4E5F\u5173\u6389\u4E86\uFF0C\u5BFC\u81F4\u591C\u822A\u5BA2\u8F6E\u5931\u53BB\u822A\u6807\u89E6\u7901\u9047\u96BE\u3002",
+    keyClues: ["\u8EAB\u4EFD\u662F\u706F\u5854\u770B\u5B88\u5458", "\u5173\u6389\u7684\u662F\u706F\u5854\u4FE1\u53F7\u706F", "\u5BFC\u81F4\u591C\u95F4\u8239\u53EA\u89E6\u7901\u4E8B\u6545"]
+  },
+  {
+    id: "soup-05",
+    title: "\u5348\u591C\u65E0\u58F0\u7535\u8BDD",
+    difficulty: "medium",
+    surface: "\u51FA\u5DEE\u4F4F\u9152\u5E97\u7684\u674E\u5148\u751F\u51CC\u6668\u4E24\u70B9\u62E8\u901A\u4E86\u9694\u58C1\u623F\u95F4\u7684\u7535\u8BDD\uFF0C\u7B49\u5BF9\u65B9\u63A5\u8D77\u5582\u4E86\u4E00\u58F0\u540E\uFF0C\u674E\u5148\u751F\u4E00\u53E5\u8BDD\u6CA1\u8BF4\u5C31\u76F4\u63A5\u6302\u65AD\uFF0C\u7136\u540E\u5FC3\u6EE1\u610F\u8DB3\u5730\u7761\u7740\u4E86\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u9152\u5E97\u9694\u97F3\u5F88\u5DEE\uFF0C\u9694\u58C1\u623F\u5BA2\u9707\u8033\u6B32\u804B\u7684\u547C\u565C\u58F0\u5435\u5F97\u674E\u5148\u751F\u5F7B\u591C\u96BE\u7720\u3002\u674E\u5148\u751F\u6253\u8FC7\u53BB\u628A\u9694\u58C1\u623F\u5BA2\u5435\u9192\uFF0C\u8D81\u5BF9\u65B9\u521A\u9192\u8FD8\u6CA1\u91CD\u65B0\u6253\u547C\u565C\u7684\u5B89\u9759\u7A7A\u6863\uFF0C\u81EA\u5DF1\u62A2\u5148\u5165\u7761\u4E86\u3002",
+    keyClues: ["\u9694\u58C1\u6253\u547C\u565C\u592A\u5435", "\u9152\u5E97\u9694\u97F3\u5DEE\u7761\u4E0D\u7740", "\u6253\u7535\u8BDD\u628A\u5BF9\u65B9\u53EB\u9192\u4E2D\u65AD\u547C\u565C\u58F0\u4EE5\u4FBF\u81EA\u5DF1\u5148\u7761\u7740"]
+  },
+  {
+    id: "soup-06",
+    title: "\u96E8\u591C\u7684\u51B0\u5757",
+    difficulty: "medium",
+    surface: "\u5BC6\u95ED\u7684\u4E66\u623F\u91CC\u53D1\u73B0\u4E00\u4EBA\u60AC\u6881\u8EAB\u4EA1\uFF0C\u811A\u4E0B\u79BB\u5730\u534A\u7C73\uFF0C\u623F\u95F4\u91CC\u6CA1\u6709\u4EFB\u4F55\u51F3\u5B50\u6216\u7BB1\u5B50\uFF0C\u53EA\u6709\u5730\u677F\u4E0A\u6709\u4E00\u5927\u6EE9\u6E05\u6C34\u3002\u4ED6\u662F\u600E\u4E48\u4E0A\u53BB\u7684\uFF1F",
+    truth: "\u4ED6\u642C\u6765\u4E86\u4E00\u5927\u5757\u575A\u56FA\u7684\u539A\u51B0\u5757\u57AB\u5728\u811A\u4E0B\u5B8C\u6210\u60AC\u6881\uFF0C\u968F\u7740\u65F6\u95F4\u63A8\u79FB\uFF0C\u811A\u4E0B\u7684\u51B0\u5757\u5B8C\u5168\u878D\u5316\u6210\u4E86\u4E00\u6EE9\u6C34\uFF0C\u6240\u4EE5\u73B0\u573A\u627E\u4E0D\u5230\u57AB\u811A\u7269\u3002",
+    keyClues: ["\u8E29\u5728\u539A\u51B0\u5757\u4E0A", "\u51B0\u5757\u878D\u5316\u6210\u4E86\u5730\u677F\u4E0A\u7684\u6C34"]
+  },
+  {
+    id: "soup-07",
+    title: "\u8349\u5730\u4E0A\u7684\u91CD\u80CC\u5305",
+    difficulty: "easy",
+    surface: "\u7A7A\u65F7\u7684\u7267\u573A\u8349\u5730\u4E0A\u8EBA\u7740\u4E00\u540D\u8EAB\u4EA1\u7684\u6781\u9650\u8FD0\u52A8\u7231\u597D\u8005\uFF0C\u80CC\u4E0A\u80CC\u7740\u4E00\u4E2A\u9F13\u9F13\u56CA\u56CA\u3001\u5B8C\u597D\u65E0\u635F\u5374\u4ECE\u672A\u6253\u5F00\u8FC7\u7684\u80CC\u5305\u3002\u53D1\u751F\u4E86\u4EC0\u4E48\uFF1F",
+    truth: "\u4ED6\u80CC\u7740\u7684\u4E0D\u662F\u666E\u901A\u65C5\u884C\u5305\uFF0C\u800C\u662F\u8DF3\u4F1E\u7528\u7684\u964D\u843D\u4F1E\u5305\u3002\u4ED6\u5728\u9AD8\u7A7A\u8DF3\u4F1E\u65F6\u4E3B\u4F1E\u548C\u5907\u7528\u4F1E\u673A\u5173\u5361\u6B7B\u672A\u80FD\u6253\u5F00\uFF0C\u76F4\u63A5\u5760\u843D\u5230\u7267\u573A\u4E0A\u3002",
+    keyClues: ["\u80CC\u5305\u5176\u5B9E\u662F\u964D\u843D\u4F1E", "\u8DF3\u4F1E\u65F6\u964D\u843D\u4F1E\u6CA1\u6709\u6253\u5F00\u5760\u843D"]
+  },
+  {
+    id: "soup-08",
+    title: "\u6C89\u9ED8\u7684\u76EE\u51FB\u8005",
+    difficulty: "hard",
+    surface: "\u73E0\u5B9D\u6536\u85CF\u5BB6\u5728\u5BB6\u4E2D\u88AB\u76D7\uFF0C\u5C0F\u5077\u5728\u6F06\u9ED1\u7684\u5BA2\u5385\u91CC\u542C\u5230\u9ED1\u6697\u4E2D\u6709\u4EBA\u53CD\u590D\u51B7\u51B7\u5730\u8BF4\uFF1A\u201C\u6211\u770B\u89C1\u4F60\u4E86\uFF0C\u5927\u536B\u3002\u201D\u5C0F\u5077\u5413\u5F97\u56DB\u5904\u641C\u5BFB\u5374\u6CA1\u627E\u5230\u534A\u4E2A\u4EBA\u5F71\uFF0C\u6700\u7EC8\u4ED3\u7687\u9003\u8D70\u3002\u8BF4\u8BDD\u7684\u662F\u8C01\uFF0C\u4E3A\u4EC0\u4E48\u53EB\u5927\u536B\uFF1F",
+    truth: "\u8BF4\u8BDD\u7684\u662F\u6536\u85CF\u5BB6\u517B\u5728\u7B3C\u5B50\u91CC\u7684\u9E66\u9E49\u3002\u800C\u201C\u5927\u536B\u201D\u5E76\u4E0D\u662F\u5C0F\u5077\u7684\u540D\u5B57\uFF0C\u800C\u662F\u90A3\u53EA\u9E66\u9E49\u81EA\u5DF1\u7684\u540D\u5B57\uFF08\u4E3B\u4EBA\u5E73\u65F6\u5E38\u5BF9\u9E66\u9E49\u8BF4\u201C\u6211\u770B\u89C1\u4F60\u4E86\uFF0C\u5927\u536B\u201D\uFF09\uFF0C\u505A\u8D3C\u5FC3\u865A\u7684\u5C0F\u5077\u5728\u9ED1\u6697\u4E2D\u8BEF\u4EE5\u4E3A\u6697\u5904\u6709\u4EBA\u8BC6\u7834\u4E86\u81EA\u5DF1\u3002",
+    keyClues: ["\u8BF4\u8BDD\u7684\u662F\u4E00\u53EA\u9E66\u9E49", "\u5927\u536B\u662F\u9E66\u9E49\u7684\u540D\u5B57\u800C\u975E\u5C0F\u5077\u540D\u5B57", "\u9ED1\u6697\u4E2D\u5C0F\u5077\u8BEF\u4EE5\u4E3A\u88AB\u771F\u4EBA\u53D1\u73B0"]
+  },
+  {
+    id: "soup-09",
+    title: "\u5947\u602A\u7684\u7535\u68AF\u4E60\u60EF",
+    difficulty: "easy",
+    surface: "\u4F4F\u5728 20 \u697C\u7684\u5C0F\u6797\u6BCF\u5929\u65E9\u4E0A\u51FA\u95E8\u90FD\u76F4\u63A5\u5750\u7535\u68AF\u4ECE 20 \u697C\u4E0B\u5230 1 \u697C\uFF1B\u4F46\u665A\u4E0A\u56DE\u5BB6\u65F6\uFF0C\u9664\u975E\u4E0B\u96E8\u5929\u6216\u8005\u7535\u68AF\u91CC\u6709\u522B\u4EBA\uFF0C\u5426\u5219\u4ED6\u603B\u662F\u5750\u5230 12 \u697C\u5C31\u51FA\u7535\u68AF\uFF0C\u518D\u722C 8 \u5C42\u697C\u68AF\u56DE\u5BB6\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5C0F\u6797\u8EAB\u6750\u975E\u5E38\u77EE\u5C0F\uFF08\u6216\u662F\u4E2A\u5E74\u5E7C\u7684\u5C0F\u5B69\uFF09\uFF0C\u591F\u4E0D\u5230\u7535\u68AF\u9AD8\u5904\u7684 20 \u697C\u6309\u94AE\uFF0C\u6700\u9AD8\u53EA\u80FD\u6309\u5230 12 \u697C\uFF1B\u65E9\u4E0A 1 \u697C\u6309\u94AE\u5728\u6700\u5E95\u4E0B\u4ED6\u591F\u5F97\u7740\uFF0C\u4E0B\u96E8\u5929\u4ED6\u624B\u91CC\u5E26\u4E86\u957F\u67C4\u96E8\u4F1E\u53EF\u4EE5\u6345\u5230 20 \u697C\u6309\u94AE\uFF0C\u6709\u522B\u4EBA\u540C\u4E58\u65F6\u5219\u53EF\u4EE5\u8BF7\u522B\u4EBA\u5E2E\u5FD9\u6309\u3002",
+    keyClues: ["\u8EAB\u9AD8\u592A\u77EE/\u662F\u5C0F\u5B69\u591F\u4E0D\u5230\u9AD8\u5904\u6309\u94AE", "1\u697C\u6309\u94AE\u5728\u6700\u4E0B\u65B9\u80FD\u6309\u5230", "\u4E0B\u96E8\u5929\u7528\u96E8\u4F1E\u5E2E\u5FD9\u6309\u6216\u8BF7\u540C\u4E58\u4EBA\u4EE3\u6309"]
+  },
+  {
+    id: "soup-10",
+    title: "\u5E86\u529F\u5BB4\u4E0A\u7684\u5C16\u53EB",
+    difficulty: "hard",
+    surface: "\u6D77\u96BE\u83B7\u6551\u534A\u5E74\u540E\uFF0C\u8239\u5458\u5C0F\u9648\u5728\u4E00\u5BB6\u9AD8\u7EA7\u6D77\u9C9C\u9910\u5385\u5403\u5230\u4E00\u9053\u62DB\u724C\u201C\u6D77\u9E25\u8089\u6C64\u201D\uFF0C\u521A\u5C1D\u4E86\u4E00\u53E3\uFF0C\u4ED6\u7A81\u7136\u8138\u8272\u60E8\u767D\u51B2\u51FA\u9910\u5385\u5927\u54ED\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u534A\u5E74\u524D\u6D77\u96BE\u6F02\u6D41\u5728\u6551\u751F\u8247\u4E0A\u65AD\u7CAE\u65F6\uFF0C\u4E00\u4F4D\u865A\u5F31\u7684\u540C\u4F34\u5728\u591C\u91CC\u9012\u7ED9\u4ED6\u4E00\u7897\u8089\u6C64\uFF0C\u9A97\u4ED6\u8BF4\u81EA\u5DF1\u6293\u5230\u4E86\u4E00\u53EA\u6D77\u9E25\u7096\u4E86\u6C64\u8BA9\u4ED6\u6D3B\u4E0B\u53BB\uFF0C\u968F\u540E\u90A3\u4F4D\u540C\u4F34\u4FBF\u56E0\u4F24\u91CD\u53BB\u4E16\u4E86\u3002\u5982\u4ECA\u5C0F\u9648\u7B2C\u4E00\u6B21\u5403\u5230\u771F\u6B63\u7684\u6D77\u9E25\u8089\uFF0C\u53D1\u73B0\u5473\u9053\u4E0E\u5F53\u5E74\u5B8C\u5168\u4E0D\u540C\uFF0C\u8FD9\u624D\u610F\u8BC6\u5230\u5F53\u5E74\u540C\u4F34\u662F\u7528\u81EA\u5DF1\u7684\u8840\u8089\u6551\u6D3B\u4E86\u4ED6\u3002",
+    keyClues: ["\u6D77\u96BE\u6F02\u6D41\u65AD\u7CAE\u65F6\u540C\u4F34\u66FE\u7ED9\u4ED6\u5403\u6240\u8C13\u7684\u6D77\u9E25\u8089", "\u5982\u4ECA\u5403\u5230\u771F\u6D77\u9E25\u8089\u53D1\u73B0\u5473\u9053\u5B8C\u5168\u4E0D\u540C", "\u610F\u8BC6\u5230\u5F53\u5E74\u540C\u4F34\u727A\u7272\u81EA\u5DF1\u6551\u4E86\u4ED6"]
+  },
+  {
+    id: "soup-11",
+    title: "\u5D2D\u65B0\u7684\u5DE6\u811A\u978B",
+    difficulty: "medium",
+    surface: "\u767B\u5C71\u8005\u8D70\u5230\u65E0\u4EBA\u7684\u96EA\u5C71\u57AD\u53E3\uFF0C\u6361\u5230\u4E00\u53EA\u5D2D\u65B0\u7684\u5DE6\u811A\u767B\u5C71\u978B\u3002\u4ED6\u6CA1\u6709\u628A\u5B83\u6536\u8D77\u6765\uFF0C\u53CD\u800C\u7ACB\u523B\u505C\u4E0B\u811A\u6B65\uFF0C\u4E00\u8FB9\u56DB\u5904\u547C\u558A\uFF0C\u4E00\u8FB9\u62E8\u901A\u4E86\u6551\u63F4\u7535\u8BDD\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u978B\u91CC\u7684\u6696\u8D34\u8FD8\u5728\u53D1\u70ED\uFF0C\u8BF4\u660E\u4E3B\u4EBA\u521A\u79BB\u5F00\u4E0D\u4E45\u3002\u96F6\u4E0B\u51E0\u5341\u5EA6\u7684\u57AD\u53E3\u91CC\uFF0C\u6CA1\u6709\u4EBA\u4F1A\u4E3B\u52A8\u4E22\u4E0B\u978B\u5B50\u2014\u2014\u4E25\u91CD\u5931\u6E29\u7684\u4EBA\u5728\u610F\u8BC6\u6A21\u7CCA\u65F6\u4F1A\u51FA\u73B0\u201C\u53CD\u5E38\u8131\u8863\u201D\uFF0C\u53CD\u800C\u89C9\u5F97\u71E5\u70ED\u800C\u8131\u6389\u8863\u7269\u548C\u978B\u3002\u767B\u5C71\u8005\u636E\u6B64\u5224\u65AD\u4E3B\u4EBA\u5C31\u5728\u9644\u8FD1\u3001\u795E\u5FD7\u4E0D\u6E05\u3001\u968F\u65F6\u53EF\u80FD\u51BB\u6B7B\uFF0C\u6240\u4EE5\u4E00\u8FB9\u547C\u558A\u641C\u5BFB\uFF0C\u4E00\u8FB9\u547C\u53EB\u6551\u63F4\u3002",
+    keyClues: ["\u978B\u91CC\u7684\u6696\u8D34\u4ECD\u5728\u53D1\u70ED\uFF0C\u4E3B\u4EBA\u521A\u79BB\u5F00\u4E0D\u4E45", "\u6781\u5BD2\u4E2D\u8131\u978B\u662F\u4E25\u91CD\u5931\u6E29\u7684\u201C\u53CD\u5E38\u8131\u8863\u201D", "\u4E3B\u4EBA\u5C31\u5728\u9644\u8FD1\u4E14\u9047\u9669\uFF0C\u9700\u8981\u6551\u63F4"]
+  },
+  {
+    id: "soup-12",
+    title: "\u957F\u9E23\u4E4B\u540E",
+    difficulty: "medium",
+    surface: "\u665A\u9AD8\u5CF0\uFF0C\u5C0F\u9547\u9762\u9986\u91CC\u5750\u6EE1\u4E86\u5BA2\u4EBA\u3002\u8001\u677F\u542C\u5230\u8FDC\u5904\u4F20\u6765\u4E00\u58F0\u957F\u957F\u7684\u6C7D\u7B1B\u58F0\uFF0C\u7ACB\u523B\u7184\u706B\u5173\u5E97\uFF0C\u5411\u5BA2\u4EBA\u97A0\u8EAC\u81F4\u6B49\u540E\u51B2\u51FA\u95E8\u53BB\uFF1B\u9694\u58C1\u7406\u53D1\u5E97\u7684\u5E08\u5085\u4E5F\u6254\u4E0B\u526A\u4E86\u4E00\u534A\u7684\u5934\u53D1\u8DDF\u7740\u8DD1\u4E86\u3002\u6CA1\u6709\u4E00\u4E2A\u5BA2\u4EBA\u62B1\u6028\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5C0F\u9547\u7684\u6D88\u9632\u961F\u662F\u5FD7\u613F\u5236\uFF0C\u9762\u9986\u8001\u677F\u548C\u7406\u53D1\u5E08\u90FD\u662F\u5FD7\u613F\u6D88\u9632\u961F\u5458\u3002\u6C7D\u7B1B\u957F\u9E23\u662F\u706B\u8B66\u4FE1\u53F7\uFF0C\u542C\u5230\u540E\u6240\u6709\u961F\u5458\u5FC5\u987B\u7ACB\u523B\u8D76\u5F80\u6D88\u9632\u7AD9\u96C6\u5408\u51FA\u52A8\u3002\u5BA2\u4EBA\u4EEC\u90FD\u77E5\u9053\u8FD9\u4E00\u70B9\uFF0C\u6240\u4EE5\u975E\u4F46\u4E0D\u62B1\u6028\uFF0C\u8FD8\u4E3B\u52A8\u5E2E\u5FD9\u6536\u62FE\u3002",
+    keyClues: ["\u4E24\u4EBA\u662F\u5FD7\u613F\u6D88\u9632\u961F\u5458", "\u6C7D\u7B1B\u957F\u9E23\u662F\u706B\u8B66\u96C6\u5408\u4FE1\u53F7", "\u5BA2\u4EBA\u7406\u89E3\u5E76\u652F\u6301\u4ED6\u4EEC\u79BB\u5F00"]
+  },
+  {
+    id: "soup-13",
+    title: "\u504F\u54B8\u7684\u751F\u65E5\u9762",
+    difficulty: "medium",
+    surface: "\u6BCD\u4EB2\u5728\u513F\u5B50\u7684\u751F\u65E5\u957F\u5BFF\u9762\u91CC\u653E\u4E86\u5F88\u591A\u76D0\u3002\u513F\u5B50\u5403\u4E86\u4E00\u53E3\uFF0C\u773C\u6CEA\u7ACB\u523B\u6389\u4E86\u4E0B\u6765\uFF0C\u6BCD\u4EB2\u4E5F\u5728\u65C1\u8FB9\u7B11\u7740\u62B9\u773C\u6CEA\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u513F\u5B50\u524D\u4E0D\u4E45\u505A\u4E86\u5934\u90E8\u624B\u672F\uFF0C\u672F\u540E\u4E00\u76F4\u5931\u53BB\u5473\u89C9\uFF0C\u5403\u4EC0\u4E48\u90FD\u50CF\u56BC\u8721\u3002\u533B\u751F\u8BF4\u5473\u89C9\u4E00\u65E6\u6062\u590D\uFF0C\u5C31\u610F\u5473\u7740\u795E\u7ECF\u5728\u5EB7\u590D\u3002\u6BCD\u4EB2\u8FD9\u7897\u9762\u91CC\u6545\u610F\u653E\u4E86\u5F88\u591A\u76D0\uFF0C\u60F3\u8BD5\u8BD5\u4ED6\u6709\u6CA1\u6709\u6062\u590D\u3002\u513F\u5B50\u5C1D\u51FA\u4E86\u54B8\u5473\uFF0C\u8FD9\u662F\u4ED6\u4E24\u4E2A\u6708\u6765\u7B2C\u4E00\u6B21\u5C1D\u5230\u5473\u9053\uFF0C\u6BCD\u5B50\u4FE9\u559C\u6781\u800C\u6CE3\u3002",
+    keyClues: ["\u513F\u5B50\u672F\u540E\u5931\u53BB\u5473\u89C9", "\u6BCD\u4EB2\u6545\u610F\u591A\u653E\u76D0\u6765\u6D4B\u8BD5", "\u5C1D\u51FA\u54B8\u5473\u610F\u5473\u7740\u6B63\u5728\u5EB7\u590D"]
+  },
+  {
+    id: "soup-14",
+    title: "\u51C9\u6389\u7684\u5916\u5356",
+    difficulty: "medium",
+    surface: "\u5916\u5356\u5458\u628A\u9910\u9001\u5230\u65F6\u8FDF\u5230\u4E86\u4E8C\u5341\u591A\u5206\u949F\uFF0C\u9910\u4E5F\u51C9\u4E86\u3002\u4E0B\u5355\u7684\u4EBA\u77E5\u9053\u540E\u975E\u4F46\u6CA1\u6709\u6295\u8BC9\uFF0C\u8FD8\u7ED9\u4E86\u5916\u5356\u5458\u4E94\u661F\u597D\u8BC4\u548C\u4E00\u5927\u7B14\u5C0F\u8D39\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u4E0B\u5355\u7684\u4EBA\u5728\u5916\u5730\uFF0C\u66FF\u72EC\u5C45\u7684\u8001\u7236\u4EB2\u70B9\u4E86\u8FD9\u4EFD\u5916\u5356\u3002\u5916\u5356\u5458\u5230\u697C\u4E0B\u9001\u9910\u65F6\u53D1\u73B0\u8001\u4EBA\u5012\u5728\u5355\u5143\u95E8\u53E3\uFF0C\u7ACB\u523B\u62E8\u6253120\u5E76\u966A\u7740\u8001\u4EBA\u7B49\u6551\u62A4\u8F66\uFF0C\u6240\u4EE5\u8FDF\u5230\u3002\u8001\u4EBA\u88AB\u53CA\u65F6\u9001\u533B\u8131\u9669\uFF0C\u4E0B\u5355\u7684\u4EBA\u5F97\u77E5\u540E\u4E07\u5206\u611F\u6FC0\u3002",
+    keyClues: ["\u4E0B\u5355\u4EBA\u4E0D\u5728\u73B0\u573A\uFF0C\u662F\u66FF\u522B\u4EBA\u70B9\u9910", "\u5916\u5356\u5458\u53D1\u73B0\u6536\u9910\u7684\u8001\u4EBA\u6655\u5012\uFF0C\u5148\u6551\u4EBA", "\u8FDF\u5230\u662F\u56E0\u4E3A\u7B49\u6551\u62A4\u8F66"]
+  },
+  {
+    id: "soup-15",
+    title: "\u7559\u7ED9\u8FDC\u65B9\u7684\u5EA7\u4F4D",
+    difficulty: "medium",
+    surface: "\u4E00\u67B6\u6EE1\u5458\u7684\u822A\u73ED\u4E0A\uFF0C\u53EA\u6709\u4E00\u4E2A\u9760\u7A97\u7684\u5EA7\u4F4D\u59CB\u7EC8\u7A7A\u7740\uFF0C\u5EA7\u4F4D\u4E0A\u7CFB\u7740\u5B89\u5168\u5E26\uFF0C\u653E\u7740\u4E00\u53EA\u65E7\u73A9\u5177\u718A\u3002\u4E58\u52A1\u957F\u8BF7\u5468\u56F4\u4E58\u5BA2\u4E0D\u8981\u632A\u52A8\u5B83\uFF0C\u6CA1\u6709\u4E00\u4F4D\u4E58\u5BA2\u62B1\u6028\uFF0C\u6709\u4EBA\u8FD8\u9ED8\u9ED8\u7EA2\u4E86\u773C\u7736\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u4E00\u4F4D\u6BCD\u4EB2\u5E26\u7740\u5E74\u5E7C\u513F\u5B50\u7684\u9AA8\u7070\u56DE\u5BB6\u4E61\u5B89\u846C\uFF0C\u5979\u4E3A\u5B69\u5B50\u4E5F\u4E70\u4E86\u4E00\u4E2A\u5EA7\u4F4D\uFF0C\u628A\u4ED6\u7684\u73A9\u5177\u718A\u653E\u5728\u5EA7\u4F4D\u4E0A\u966A\u7740\u4ED6\u3002\u4E58\u52A1\u957F\u5728\u8D77\u98DE\u524D\u5411\u5468\u56F4\u4E58\u5BA2\u8BF4\u660E\u4E86\u60C5\u51B5\uFF0C\u5927\u5BB6\u90FD\u9009\u62E9\u7406\u89E3\u5E76\u4FDD\u6301\u6C89\u9ED8\u3002",
+    keyClues: ["\u5EA7\u4F4D\u662F\u66FF\u4E00\u4E2A\u5B69\u5B50\u4E70\u7684", "\u5B69\u5B50\u5DF2\u7ECF\u53BB\u4E16\uFF0C\u6BCD\u4EB2\u5E26\u7740\u9AA8\u7070\u56DE\u4E61", "\u4E58\u52A1\u957F\u8BF4\u660E\u540E\u4E58\u5BA2\u4EEC\u9009\u62E9\u7406\u89E3"]
+  },
+  {
+    id: "soup-16",
+    title: "\u9519\u53F7\u7684\u77ED\u4FE1",
+    difficulty: "medium",
+    surface: "\u4E0A\u73ED\u65CF\u6536\u5230\u4E00\u6761\u53D1\u9519\u53F7\u7801\u7684\u77ED\u4FE1\uFF1A\u201C\u5988\uFF0C\u6211\u5230\u5BB6\u4E86\uFF0C\u52FF\u5FF5\u3002\u201D\u4ED6\u6CA1\u6709\u5220\u9664\uFF0C\u800C\u662F\u56DE\u590D\u4E86\u4E00\u53E5\u8BDD\u3002\u8FC7\u4E86\u4E00\u4F1A\u513F\uFF0C\u5BF9\u65B9\u56DE\u4E86\u4E00\u4E2A\u53C8\u54ED\u53C8\u7B11\u7684\u8868\u60C5\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u53D1\u4FE1\u4EBA\u7684\u6BCD\u4EB2\u51E0\u5E74\u524D\u53BB\u4E16\u4E86\uFF0C\u4ED6\u4E00\u76F4\u4E60\u60EF\u6BCF\u5929\u7ED9\u6BCD\u4EB2\u7684\u53F7\u7801\u53D1\u77ED\u4FE1\u62A5\u5E73\u5B89\u3002\u90A3\u4E2A\u53F7\u7801\u505C\u7528\u540E\u88AB\u8FD0\u8425\u5546\u91CD\u65B0\u5206\u914D\u7ED9\u4E86\u4E0A\u73ED\u65CF\u3002\u4E0A\u73ED\u65CF\u660E\u767D\u4E86\u524D\u56E0\u540E\u679C\uFF0C\u56DE\u590D\u201C\u5230\u5BB6\u5C31\u597D\uFF0C\u65E9\u70B9\u4F11\u606F\u201D\uFF0C\u53D1\u4FE1\u4EBA\u53C8\u54ED\u53C8\u7B11\uFF0C\u628A\u8FD9\u5F53\u4F5C\u4E00\u6B21\u6E29\u67D4\u7684\u56DE\u5E94\u3002",
+    keyClues: ["\u53F7\u7801\u539F\u6765\u5C5E\u4E8E\u53D1\u4FE1\u4EBA\u5DF2\u6545\u7684\u6BCD\u4EB2", "\u53F7\u7801\u88AB\u91CD\u65B0\u5206\u914D\u7ED9\u4E86\u6536\u4FE1\u4EBA", "\u6536\u4FE1\u4EBA\u9009\u62E9\u7528\u6BCD\u4EB2\u7684\u53E3\u543B\u6E29\u67D4\u56DE\u590D"]
+  },
+  {
+    id: "soup-17",
+    title: "\u51C6\u70B9\u7684\u7535\u68AF",
+    difficulty: "medium",
+    surface: "\u4E00\u680B\u8001\u5C45\u6C11\u697C\u7684\u7535\u68AF\u6BCF\u665A\u5341\u70B9\u6574\u90FD\u4F1A\u81EA\u5DF1\u505C\u5728\u4E09\u697C\uFF0C\u6253\u5F00\u95E8\uFF0C\u91CC\u9762\u7A7A\u65E0\u4E00\u4EBA\uFF0C\u51E0\u5206\u949F\u540E\u624D\u6062\u590D\u6B63\u5E38\u3002\u7269\u4E1A\u67E5\u4E0D\u51FA\u6545\u969C\uFF0C\u5374\u4E5F\u4E0D\u53BB\u4FEE\u3002\u5E74\u5E95\uFF0C301 \u7684\u4F4F\u6237\u7ED9\u7269\u4E1A\u9001\u53BB\u4E00\u9762\u9526\u65D7\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "301 \u4F4F\u7740\u4E00\u4F4D\u76F2\u4EBA\u8001\u4EBA\uFF0C\u6BCF\u665A\u5341\u70B9\u4E0B\u697C\u6563\u6B65\u3002\u7269\u4E1A\u6084\u6084\u7ED9\u7535\u68AF\u8BBE\u7F6E\u4E86\u5B9A\u65F6\u53EC\u68AF\uFF0C\u5341\u70B9\u81EA\u52A8\u505C\u5230\u4E09\u697C\u5E76\u5F00\u95E8\u7B49\u5F85\uFF0C\u514D\u5F97\u8001\u4EBA\u5728\u697C\u9053\u91CC\u6478\u7D22\u3002\u6240\u8C13\u201C\u6545\u969C\u201D\u5176\u5B9E\u662F\u7269\u4E1A\u7279\u610F\u505A\u7684\u8BBE\u7F6E\u3002",
+    keyClues: ["\u7535\u68AF\u505C\u9760\u662F\u7269\u4E1A\u7279\u610F\u8BBE\u7F6E\u7684", "301 \u4F4F\u6237\u662F\u76F2\u4EBA\u8001\u4EBA", "\u6BCF\u665A\u5341\u70B9\u8001\u4EBA\u8981\u4E0B\u697C\uFF0C\u7535\u68AF\u5728\u7B49\u4ED6"]
+  },
+  {
+    id: "soup-18",
+    title: "\u7B2C\u5341\u4E09\u4E0B\u949F\u58F0",
+    difficulty: "medium",
+    surface: "\u5C71\u6751\u7684\u7960\u5802\u6BCF\u5929\u6B63\u5348\u90FD\u4F1A\u6572\u5341\u4E8C\u4E0B\u949F\u3002\u8FD9\u5929\u5B83\u5374\u6572\u4E86\u5341\u4E09\u4E0B\uFF0C\u6751\u6C11\u4EEC\u7ACB\u523B\u4E22\u4E0B\u624B\u91CC\u7684\u6D3B\uFF0C\u7EB7\u7EB7\u5F80\u7960\u5802\u6D8C\u53BB\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u6751\u91CC\u6709\u4E2A\u7EA6\u5B9A\uFF1A\u949F\u58F0\u5982\u679C\u591A\u6572\u4E00\u4E0B\uFF0C\u5C31\u8868\u793A\u6709\u5B69\u5B50\u8D70\u5931\u4E86\uFF0C\u5168\u6751\u4EBA\u90FD\u8981\u653E\u4E0B\u624B\u5934\u7684\u4E8B\u53BB\u5E2E\u5FD9\u5BFB\u627E\u3002\u8FD9\u5929\u6B63\u597D\u6709\u4E2A\u5B69\u5B50\u8FDB\u5C71\u540E\u6CA1\u56DE\u5BB6\uFF0C\u5BB6\u4EBA\u6572\u949F\u6C42\u52A9\uFF0C\u6240\u4EE5\u6751\u6C11\u4EEC\u7ACB\u523B\u8D76\u53BB\u96C6\u5408\u3002",
+    keyClues: ["\u591A\u6572\u4E00\u4E0B\u949F\u58F0\u662F\u6751\u91CC\u7684\u7EA6\u5B9A\u4FE1\u53F7", "\u4FE1\u53F7\u8868\u793A\u6709\u5B69\u5B50\u8D70\u5931", "\u6751\u6C11\u653E\u4E0B\u6D3B\u53BB\u96C6\u5408\u5E2E\u5FD9\u641C\u5BFB"]
+  },
+  {
+    id: "soup-19",
+    title: "\u4E24\u6761\u5F71\u5B50",
+    difficulty: "medium",
+    surface: "\u6DF1\u591C\uFF0C\u4E00\u4E2A\u7537\u4EBA\u8D70\u5728\u6CA1\u6709\u4EBA\u884C\u9053\u7684\u90CA\u5916\u516C\u8DEF\u4E0A\uFF0C\u8DEF\u8FB9\u53EA\u6709\u4E00\u76CF\u660F\u9EC4\u7684\u8DEF\u706F\u3002\u4ED6\u65E0\u610F\u95F4\u4F4E\u5934\uFF0C\u53D1\u73B0\u81EA\u5DF1\u811A\u4E0B\u7684\u5F71\u5B50\u53D8\u6210\u4E86\u4E24\u6761\uFF0C\u7ACB\u523B\u8F6C\u8EAB\u51B2\u5411\u8DEF\u8FB9\u7684\u6C34\u6C9F\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u4E00\u6761\u5F71\u5B50\u662F\u8DEF\u706F\u7167\u51FA\u6765\u7684\uFF0C\u591A\u51FA\u6765\u7684\u7B2C\u4E8C\u6761\u8BF4\u660E\u8EAB\u540E\u6709\u53E6\u4E00\u4E2A\u5149\u6E90\uFF0C\u800C\u4E14\u5F71\u5B50\u5728\u8FC5\u901F\u53D8\u77ED\u53D8\u6E05\u6670\u2014\u2014\u662F\u4E00\u8F86\u8F66\u6B63\u4ECE\u80CC\u540E\u9AD8\u901F\u903C\u8FD1\uFF0C\u8F66\u706F\u628A\u4ED6\u7684\u5F71\u5B50\u6295\u5728\u4E86\u524D\u65B9\u3002\u4ED6\u610F\u8BC6\u5230\u5371\u9669\uFF0C\u8D76\u7D27\u95EA\u907F\u5230\u8DEF\u8FB9\u3002",
+    keyClues: ["\u7B2C\u4E8C\u6761\u5F71\u5B50\u6765\u81EA\u53E6\u4E00\u4E2A\u5149\u6E90", "\u5149\u6E90\u662F\u8EAB\u540E\u9A76\u6765\u7684\u6C7D\u8F66\u8F66\u706F", "\u8F66\u6B63\u9AD8\u901F\u903C\u8FD1\uFF0C\u4ED6\u8D76\u7D27\u8EB2\u5F00"]
+  },
+  {
+    id: "soup-20",
+    title: "\u4E0D\u51FA\u58F0\u7684\u638C\u58F0",
+    difficulty: "medium",
+    surface: "\u4E00\u573A\u5A5A\u793C\u4E0A\u6CA1\u6709\u97F3\u4E50\uFF0C\u6CA1\u6709\u638C\u58F0\uFF0C\u5BBE\u5BA2\u4EEC\u53EA\u662F\u4E0D\u505C\u5730\u9AD8\u9AD8\u4E3E\u8D77\u53CC\u624B\u3002\u65B0\u4EBA\u770B\u7740\u8FD9\u4E00\u5E55\uFF0C\u54ED\u5F97\u6BD4\u8C01\u90FD\u5389\u5BB3\uFF0C\u5374\u8BF4\u8FD9\u662F\u4E16\u754C\u4E0A\u6700\u5B8C\u7F8E\u7684\u5A5A\u793C\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u65B0\u90CE\u65B0\u5A18\u90FD\u662F\u542C\u969C\u4EBA\u58EB\uFF0C\u5BBE\u5BA2\u5927\u591A\u4E5F\u662F\u4ED6\u4EEC\u7684\u542C\u969C\u670B\u53CB\u548C\u4F1A\u624B\u8BED\u7684\u5BB6\u4EBA\u3002\u624B\u8BED\u91CC\u7684\u201C\u9F13\u638C\u201D\u5C31\u662F\u4E3E\u8D77\u53CC\u624B\u6447\u52A8\u624B\u8155\uFF0C\u6240\u4EE5\u73B0\u573A\u5B89\u9759\u65E0\u58F0\uFF0C\u5374\u662F\u6700\u70ED\u70C8\u7684\u795D\u798F\u3002",
+    keyClues: ["\u65B0\u4EBA\u662F\u542C\u969C\u4EBA\u58EB", "\u4E3E\u8D77\u53CC\u624B\u6447\u52A8\u662F\u624B\u8BED\u91CC\u7684\u9F13\u638C", "\u5B89\u9759\u662F\u56E0\u4E3A\u5927\u5BB6\u7528\u624B\u8BED\u8868\u8FBE\u795D\u798F"]
+  },
+  {
+    id: "soup-21",
+    title: "\u8C03\u8F6C\u7684\u540E\u89C6\u955C",
+    difficulty: "medium",
+    surface: "\u4E00\u540D\u4E58\u5BA2\u4E0A\u4E86\u51FA\u79DF\u8F66\uFF0C\u53F8\u673A\u7ACB\u523B\u628A\u540E\u89C6\u955C\u8F6C\u5411\u4E86\u4ED6\uFF0C\u4E00\u8DEF\u4E0A\u65F6\u4E0D\u65F6\u76EF\u7740\u770B\uFF0C\u4EC0\u4E48\u4E5F\u4E0D\u95EE\u3002\u6700\u540E\u8F66\u5E76\u6CA1\u6709\u5F00\u5230\u4E58\u5BA2\u62A5\u7684\u90A3\u4E2A\u5730\u5740\uFF0C\u4E58\u5BA2\u4E0B\u8F66\u65F6\u5374\u5BF9\u53F8\u673A\u8FDE\u58F0\u9053\u8C22\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u4E58\u5BA2\u4E0A\u8F66\u65F6\u8138\u8272\u53D1\u767D\uFF0C\u4E00\u76F4\u7528\u624B\u6309\u7740\u80F8\u53E3\uFF0C\u52C9\u5F3A\u62A5\u51FA\u5730\u5740\u540E\u5C31\u8BF4\u4E0D\u51FA\u8BDD\u3002\u53F8\u673A\u6000\u7591\u4ED6\u662F\u5FC3\u810F\u75C5\u53D1\u4F5C\uFF0C\u4E00\u8DEF\u89C2\u5BDF\u53D1\u73B0\u4ED6\u8D8A\u6765\u8D8A\u4E25\u91CD\uFF0C\u4FBF\u64C5\u81EA\u6539\u9053\u76F4\u63A5\u5F00\u5230\u6700\u8FD1\u7684\u533B\u9662\u6025\u8BCA\u3002\u4E58\u5BA2\u88AB\u786E\u8BCA\u4E3A\u5FC3\u6897\uFF0C\u56E0\u62A2\u6551\u53CA\u65F6\u8131\u9669\uFF0C\u6240\u4EE5\u4E8B\u540E\u611F\u8C22\u53F8\u673A\u3002",
+    keyClues: ["\u4E58\u5BA2\u4E0A\u8F66\u65F6\u8138\u8272\u53D1\u767D\u3001\u6309\u7740\u80F8\u53E3", "\u53F8\u673A\u6000\u7591\u4ED6\u5FC3\u810F\u75C5\u53D1\u4F5C", "\u53F8\u673A\u64C5\u81EA\u6539\u9053\u9001\u4ED6\u53BB\u533B\u9662"]
+  },
+  {
+    id: "soup-22",
+    title: "\u6CA1\u6709\u5F00\u706F\u7684\u4EBA",
+    difficulty: "medium",
+    surface: "\u6DF1\u591C\uFF0C\u4E00\u4E2A\u5973\u4EBA\u5F00\u95E8\u56DE\u5BB6\uFF0C\u521A\u8FDB\u95E8\u5C31\u505C\u4F4F\u4E86\u3002\u5979\u6CA1\u6709\u5F00\u706F\uFF0C\u800C\u662F\u6478\u9ED1\u51B2\u5230\u9633\u53F0\u628A\u7A97\u6237\u5168\u90E8\u6253\u5F00\uFF0C\u7136\u540E\u8DD1\u5230\u697C\u9053\u91CC\u624D\u62FF\u51FA\u624B\u673A\u62A5\u4E86\u8B66\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5979\u4E00\u8FDB\u95E8\u5C31\u95FB\u5230\u6D53\u70C8\u7684\u7164\u6C14\u5473\uFF0C\u77E5\u9053\u5BB6\u91CC\u7164\u6C14\u6CC4\u6F0F\u3002\u5F00\u5173\u706F\u4F1A\u4EA7\u751F\u7535\u706B\u82B1\uFF0C\u53EF\u80FD\u5F15\u7206\u7164\u6C14\uFF0C\u6240\u4EE5\u5979\u4E0D\u78B0\u4EFB\u4F55\u7535\u5668\u5F00\u5173\uFF0C\u5148\u5F00\u7A97\u901A\u98CE\uFF0C\u518D\u5230\u5B89\u5168\u7684\u5730\u65B9\u62A5\u8B66\u3002",
+    keyClues: ["\u5BB6\u91CC\u7164\u6C14\u6CC4\u6F0F", "\u5F00\u706F\u53EF\u80FD\u4EA7\u751F\u7535\u706B\u82B1\u5F15\u7206\u7164\u6C14", "\u5148\u901A\u98CE\uFF0C\u518D\u5230\u5B89\u5168\u5904\u62A5\u8B66"]
+  },
+  {
+    id: "soup-23",
+    title: "\u665A\u4E86\u5341\u5206\u949F\u7684\u70DF\u82B1",
+    difficulty: "medium",
+    surface: "\u8DE8\u5E74\u591C\uFF0C\u5E7F\u573A\u4E0A\u7684\u70DF\u82B1\u6BD4\u9884\u544A\u7684\u65F6\u95F4\u63A8\u8FDF\u4E86\u5341\u5206\u949F\u624D\u5F00\u59CB\u3002\u6570\u4E07\u540D\u89C2\u4F17\u6CA1\u6709\u4EBA\u62B1\u6028\uFF0C\u5E02\u957F\u4E8B\u540E\u8FD8\u516C\u5F00\u8868\u626C\u4E86\u70DF\u82B1\u8D1F\u8D23\u4EBA\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5012\u6570\u524D\u51E0\u5206\u949F\uFF0C\u4E00\u67B6\u8FD0\u9001\u5F85\u79FB\u690D\u5668\u5B98\u7684\u533B\u7597\u76F4\u5347\u673A\u9700\u8981\u4ECE\u5E7F\u573A\u4E0A\u7A7A\u98DE\u8FC7\uFF0C\u8D76\u5F80\u533B\u9662\uFF0C\u65F6\u95F4\u975E\u5E38\u7D27\u8FEB\u3002\u70DF\u82B1\u5347\u7A7A\u7684\u533A\u57DF\u6B63\u597D\u5728\u822A\u7EBF\u4E0A\uFF0C\u4F1A\u5371\u53CA\u98DE\u884C\u5B89\u5168\uFF0C\u8D1F\u8D23\u4EBA\u679C\u65AD\u63A8\u8FDF\uFF0C\u5E76\u7528\u5E7F\u64AD\u5411\u89C2\u4F17\u89E3\u91CA\u4E86\u539F\u56E0\uFF0C\u5927\u5BB6\u90FD\u7406\u89E3\u5E76\u9F13\u638C\u3002",
+    keyClues: ["\u6709\u533B\u7597\u76F4\u5347\u673A\u8981\u4ECE\u4E0A\u7A7A\u98DE\u8FC7", "\u76F4\u5347\u673A\u5728\u8FD0\u9001\u5668\u5B98\uFF0C\u4E89\u5206\u593A\u79D2", "\u70DF\u82B1\u4F1A\u5371\u53CA\u98DE\u884C\uFF0C\u6240\u4EE5\u63A8\u8FDF\u5E76\u5411\u89C2\u4F17\u8BF4\u660E"]
+  },
+  {
+    id: "soup-24",
+    title: "\u6572\u5899\u4E09\u4E0B",
+    difficulty: "medium",
+    surface: "\u72EC\u5C45\u7684\u5E74\u8F7B\u4EBA\u642C\u8FDB\u65B0\u5BB6\u540E\uFF0C\u6BCF\u665A\u4E5D\u70B9\u9694\u58C1\u90FD\u4F1A\u4F20\u6765\u4E09\u4E0B\u6572\u5899\u58F0\uFF0C\u4ED6\u4FBF\u56DE\u6572\u4E09\u4E0B\u3002\u67D0\u5929\u665A\u4E0A\u4E5D\u70B9\uFF0C\u9694\u58C1\u6CA1\u6709\u6572\uFF0C\u4ED6\u5374\u7ACB\u523B\u51B2\u51FA\u95E8\u53BB\u7838\u54CD\u4E86\u90BB\u5C45\u7684\u95E8\uFF0C\u8FD8\u62A5\u4E86\u8B66\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u9694\u58C1\u4F4F\u7740\u4E00\u4F4D\u72EC\u5C45\u8001\u4EBA\uFF0C\u642C\u5BB6\u5F53\u5929\u8001\u4EBA\u5728\u95E8\u4E0A\u7559\u4E86\u5F20\u7EB8\u6761\uFF1A\u6BCF\u665A\u6572\u4E09\u4E0B\u4EE3\u8868\u201C\u6211\u4ECA\u5929\u5E73\u5B89\u201D\u3002\u90A3\u5929\u8001\u4EBA\u6CA1\u6709\u6572\uFF0C\u5E74\u8F7B\u4EBA\u62C5\u5FC3\u51FA\u4E8B\uFF0C\u53EB\u4E0D\u5F00\u95E8\uFF0C\u7ACB\u523B\u62A5\u8B66\u8BA9\u4EBA\u6765\u5F00\u9501\u6551\u63F4\u3002\u8001\u4EBA\u5176\u5B9E\u662F\u7A81\u53D1\u8111\u6897\u5012\u5728\u5C4B\u91CC\uFF0C\u56E0\u53D1\u73B0\u53CA\u65F6\u5F97\u6551\u3002",
+    keyClues: ["\u9694\u58C1\u662F\u72EC\u5C45\u8001\u4EBA", "\u6572\u4E09\u4E0B\u662F\u62A5\u5E73\u5B89\u7684\u7EA6\u5B9A", "\u8FD9\u665A\u6CA1\u6709\u6572\uFF0C\u5E74\u8F7B\u4EBA\u5224\u65AD\u8001\u4EBA\u51FA\u4E8B\u4E86"]
+  },
+  {
+    id: "soup-25",
+    title: "\u672B\u73ED\u516C\u4EA4\u4E0A\u7684\u8001\u4EBA",
+    difficulty: "medium",
+    surface: "\u672B\u73ED\u516C\u4EA4\u8F66\u4E0A\u53EA\u5269\u4E0B\u4E00\u4F4D\u8001\u4EBA\u3002\u53F8\u673A\u5F00\u5230\u7EC8\u70B9\u7AD9\u540E\u6CA1\u6709\u8BA9\u4ED6\u4E0B\u8F66\uFF0C\u800C\u662F\u76F4\u63A5\u628A\u8F66\u5F00\u8FDB\u4E86\u6D3E\u51FA\u6240\u3002\u8001\u4EBA\u4E0B\u8F66\u540E\u832B\u7136\u5730\u770B\u7740\u56DB\u5468\uFF0C\u5BB6\u4EBA\u8D76\u5230\u65F6\u5BF9\u53F8\u673A\u5343\u6069\u4E07\u8C22\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u8001\u4EBA\u60A3\u6709\u963F\u5C14\u8328\u6D77\u9ED8\u75C7\uFF0C\u72EC\u81EA\u4E0A\u8F66\u540E\u4E00\u76F4\u5750\u5230\u7EC8\u70B9\u7AD9\uFF0C\u5374\u8BF4\u4E0D\u6E05\u81EA\u5DF1\u8981\u53BB\u54EA\u91CC\u3002\u53F8\u673A\u53D1\u73B0\u8001\u4EBA\u8863\u9886\u91CC\u7F1D\u7740\u4E00\u5757\u5E03\u6761\uFF0C\u4E0A\u9762\u5199\u7740\u201C\u5982\u679C\u6211\u8D70\u4E22\u4E86\uFF0C\u8BF7\u9001\u6211\u53BB\u6D3E\u51FA\u6240\u8054\u7CFB\u5BB6\u4EBA\u201D\uFF0C\u4E8E\u662F\u6539\u5F00\u5230\u6D3E\u51FA\u6240\uFF0C\u6C11\u8B66\u636E\u6B64\u8054\u7CFB\u4E0A\u4E86\u6B63\u5728\u56DB\u5904\u5BFB\u627E\u7684\u5BB6\u4EBA\u3002",
+    keyClues: ["\u8001\u4EBA\u662F\u5931\u667A\u75C7\u60A3\u8005", "\u8863\u670D\u4E0A\u7F1D\u7740\u6C42\u52A9\u5E03\u6761", "\u53F8\u673A\u636E\u6B64\u9001\u4ED6\u53BB\u6D3E\u51FA\u6240\u8054\u7CFB\u5BB6\u4EBA"]
+  },
+  {
+    id: "soup-26",
+    title: "\u6EE1\u6708\u591C\u7684\u8239",
+    difficulty: "hard",
+    surface: "\u6EE1\u6708\u4E4B\u591C\uFF0C\u5929\u6C14\u6674\u597D\uFF0C\u6D77\u9762\u5E73\u9759\u3002\u6E14\u6751\u7684\u8001\u6E14\u6C11\u5374\u53EB\u4E0A\u5168\u6751\u4EBA\uFF0C\u628A\u6240\u6709\u6E14\u8239\u90FD\u62D6\u5230\u4E86\u79BB\u6D77\u5F88\u8FDC\u7684\u9AD8\u5904\u3002\u7B2C\u4E8C\u5929\u6E05\u6668\uFF0C\u4F4E\u5904\u7684\u6C99\u6EE9\u88AB\u6D77\u6C34\u6DF9\u6CA1\uFF0C\u5927\u5BB6\u90FD\u8BF4\u5E78\u4E8F\u62D6\u5F97\u65E9\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u6EE1\u6708\u65F6\u592A\u9633\u3001\u6708\u4EAE\u548C\u5730\u7403\u5927\u81F4\u5728\u4E00\u6761\u76F4\u7EBF\u4E0A\uFF0C\u6F6E\u6C50\u53E0\u52A0\u5F62\u6210\u5929\u6587\u5927\u6F6E\uFF0C\u6C34\u4F4D\u672C\u6765\u5C31\u6BD4\u5E73\u65F6\u9AD8\u3002\u8001\u6E14\u6C11\u53C8\u4ECE\u5E7F\u64AD\u91CC\u5F97\u77E5\u8FDC\u6D77\u6709\u5F3A\u53F0\u98CE\u6B63\u5728\u903C\u8FD1\uFF0C\u53F0\u98CE\u5E26\u6765\u7684\u6D8C\u6D6A\u548C\u98CE\u66B4\u589E\u6C34\u4F1A\u53E0\u52A0\u5728\u5927\u6F6E\u4E4B\u4E0A\uFF0C\u5373\u4F7F\u672C\u5730\u65E0\u98CE\u65E0\u96E8\uFF0C\u6D77\u6C34\u4E5F\u4F1A\u6DA8\u5230\u5E73\u65F6\u591F\u4E0D\u5230\u7684\u9AD8\u5EA6\u3002\u6240\u4EE5\u4ED6\u8BA9\u5927\u5BB6\u628A\u8239\u62D6\u5230\u9AD8\u5904\u3002",
+    keyClues: ["\u6EE1\u6708\u4F1A\u5F62\u6210\u5929\u6587\u5927\u6F6E\uFF0C\u6C34\u4F4D\u672C\u6765\u504F\u9AD8", "\u8FDC\u6D77\u6709\u53F0\u98CE\uFF0C\u6D8C\u6D6A\u548C\u589E\u6C34\u53E0\u52A0", "\u672C\u5730\u98CE\u5E73\u6D6A\u9759\u53EA\u662F\u5047\u8C61\uFF0C\u6D77\u6C34\u4F1A\u6F2B\u4E0A\u9AD8\u5904"]
+  },
+  {
+    id: "soup-27",
+    title: "\u65AD\u6D41\u7684\u6EAA",
+    difficulty: "hard",
+    surface: "\u5F92\u6B65\u961F\u6CBF\u7740\u5C71\u8C37\u91CC\u7684\u5C0F\u6EAA\u4E0B\u5C71\u3002\u5411\u5BFC\u770B\u7740\u6EAA\u6C34\u53D1\u4E86\u51E0\u79D2\u5446\uFF0C\u7A81\u7136\u4E0B\u4EE4\u653E\u5F03\u901A\u5F80\u8C37\u5E95\u7684\u8FD1\u8DEF\uFF0C\u5168\u961F\u722C\u4E0A\u9AD8\u5904\u7684\u5C71\u810A\u3002\u534A\u5C0F\u65F6\u540E\uFF0C\u8C37\u5E95\u7684\u5C0F\u8DEF\u88AB\u6D2A\u6C34\u51B2\u57AE\u3002\u5411\u5BFC\u8BF4\u4ED6\u5E76\u4E0D\u4F1A\u9884\u77E5\u672A\u6765\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5411\u5BFC\u53D1\u73B0\u539F\u672C\u6E4D\u6025\u7684\u6EAA\u6C34\u5728\u51E0\u5206\u949F\u5185\u7A81\u7136\u53D8\u6D45\u53D8\u7EC6\uFF0C\u5FEB\u8981\u65AD\u6D41\uFF0C\u968F\u540E\u53C8\u53D8\u5F97\u6D51\u6D4A\u3002\u4ED6\u5224\u65AD\u662F\u4E0A\u6E38\u5C71\u4F53\u57AE\u584C\u5835\u4F4F\u4E86\u6CB3\u9053\u3001\u5F62\u6210\u4E86\u5830\u585E\u6E56\uFF0C\u4E00\u65E6\u5830\u585E\u4F53\u6E83\u51B3\uFF0C\u6D2A\u6C34\u4F1A\u987A\u7740\u5C71\u8C37\u51B2\u4E0B\u6765\uFF0C\u4E8E\u662F\u5E26\u961F\u4F0D\u64A4\u5230\u9AD8\u5904\u3002",
+    keyClues: ["\u6EAA\u6C34\u7A81\u7136\u53D8\u7EC6\u51E0\u4E4E\u65AD\u6D41", "\u4E0A\u6E38\u5C71\u4F53\u57AE\u584C\u5835\u4F4F\u6CB3\u9053\u5F62\u6210\u5830\u585E\u6E56", "\u5830\u585E\u4F53\u6E83\u51B3\u4F1A\u5F15\u53D1\u6D2A\u6C34\uFF0C\u6240\u4EE5\u64A4\u5230\u9AD8\u5904"]
+  },
+  {
+    id: "soup-28",
+    title: "\u7A97\u53E3\u7684\u6325\u624B",
+    difficulty: "hard",
+    surface: "\u6DF1\u591C\uFF0C\u4E00\u4E2A\u7537\u4EBA\u5728\u5BB6\u91CC\u770B\u5230\u5BF9\u9762\u697C\u7684\u7A97\u53E3\u6709\u4EBA\u5728\u671D\u4ED6\u6325\u624B\u3002\u4ED6\u4E0B\u610F\u8BC6\u56DE\u4E86\u4E00\u4E0B\uFF0C\u968F\u540E\u8138\u8272\u4E00\u53D8\uFF0C\u7ACB\u523B\u51B2\u51FA\u5BB6\u95E8\uFF0C\u5E76\u62E8\u6253\u4E86\u62A5\u8B66\u7535\u8BDD\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5BF9\u9762\u7A97\u53E3\u7684\u4EBA\u505A\u7684\u4E0D\u662F\u666E\u901A\u7684\u6325\u624B\uFF0C\u800C\u662F\u56FD\u9645\u901A\u7528\u7684\u6C42\u6551\u624B\u52BF\uFF1A\u624B\u638C\u5411\u5916\uFF0C\u628A\u62C7\u6307\u6298\u8FDB\u638C\u5FC3\uFF0C\u518D\u7528\u56DB\u6307\u63E1\u4F4F\u62C7\u6307\u3002\u7537\u4EBA\u66FE\u5728\u57F9\u8BAD\u91CC\u5B66\u8FC7\uFF0C\u7ACB\u523B\u610F\u8BC6\u5230\u5BF9\u9762\u5C4B\u91CC\u6709\u4EBA\u9047\u9669\u5E76\u4E14\u65E0\u6CD5\u51FA\u58F0\u6C42\u52A9\uFF0C\u4E8E\u662F\u62A5\u8B66\u5E76\u8D76\u4E86\u8FC7\u53BB\u3002",
+    keyClues: ["\u5BF9\u65B9\u505A\u7684\u662F\u6C42\u6551\u624B\u52BF\u800C\u4E0D\u662F\u666E\u901A\u6325\u624B", "\u624B\u52BF\u662F\u62C7\u6307\u6298\u8FDB\u638C\u5FC3\u518D\u63E1\u62F3", "\u5BF9\u9762\u6709\u4EBA\u9047\u9669\u65E0\u6CD5\u51FA\u58F0\uFF0C\u6240\u4EE5\u4ED6\u62A5\u8B66"]
+  },
+  {
+    id: "soup-29",
+    title: "\u5BA1\u8BAF\u5BA4\u5916\u7684\u53E3\u54E8",
+    difficulty: "hard",
+    surface: "\u5211\u8B66\u5728\u5BA1\u8BAF\u5BA4\u5916\u542C\u89C1\u88AB\u5173\u62BC\u7684\u5ACC\u7591\u4EBA\u968F\u53E3\u5439\u4E86\u4E00\u5C0F\u6BB5\u53E3\u54E8\uFF0C\u4ED6\u6123\u4E86\u4E00\u4E0B\uFF0C\u8F6C\u8EAB\u8D70\u8FDB\u5BA1\u8BAF\u5BA4\uFF0C\u5F53\u573A\u89E3\u5F00\u4E86\u5ACC\u7591\u4EBA\u7684\u624B\u94D0\uFF0C\u8FD8\u5411\u4ED6\u656C\u4E86\u4E2A\u793C\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5ACC\u7591\u4EBA\u5176\u5B9E\u662F\u6F5C\u4F0F\u5728\u72AF\u7F6A\u56E2\u4F19\u91CC\u7684\u5367\u5E95\u8B66\u5BDF\uFF0C\u8FD9\u6B21\u884C\u52A8\u4ED6\u88AB\u5F53\u4F5C\u56E2\u4F19\u6210\u5458\u4E00\u8D77\u6293\u83B7\uFF0C\u4E3A\u4E86\u4E0D\u66B4\u9732\u8EAB\u4EFD\u65E0\u6CD5\u76F4\u63A5\u8868\u660E\u3002\u4ED6\u5439\u7684\u662F\u4E0E\u4E0A\u7EA7\u7EA6\u5B9A\u597D\u7684\u8054\u7EDC\u6697\u53F7\u65CB\u5F8B\uFF0C\u800C\u8FD9\u4F4D\u5211\u8B66\u6B63\u662F\u5F53\u5E74\u53C2\u4E0E\u5236\u5B9A\u6697\u53F7\u7684\u8054\u7EDC\u4EBA\u4E4B\u4E00\uFF0C\u542C\u51FA\u6697\u53F7\u540E\u786E\u8BA4\u4E86\u4ED6\u7684\u8EAB\u4EFD\uFF0C\u7ACB\u5373\u653E\u4EBA\u5E76\u81F4\u656C\u3002",
+    keyClues: ["\u5ACC\u7591\u4EBA\u662F\u5367\u5E95\u8B66\u5BDF", "\u53E3\u54E8\u662F\u4E8B\u5148\u7EA6\u5B9A\u7684\u8054\u7EDC\u6697\u53F7", "\u5211\u8B66\u8BA4\u51FA\u6697\u53F7\uFF0C\u786E\u8BA4\u8EAB\u4EFD\u540E\u653E\u4EBA"]
+  },
+  {
+    id: "soup-30",
+    title: "\u6CA1\u6709\u6C14\u6CE1\u7684\u540C\u4F34",
+    difficulty: "hard",
+    surface: "\u6C34\u4E0B\u4E8C\u5341\u7C73\uFF0C\u4E00\u540D\u6F5C\u6C34\u5458\u76EF\u7740\u540C\u4F34\u770B\u4E86\u51E0\u79D2\uFF0C\u7A81\u7136\u51B2\u8FC7\u53BB\u628A\u81EA\u5DF1\u7684\u5907\u7528\u547C\u5438\u5668\u585E\u8FDB\u4ED6\u5634\u91CC\uFF0C\u62B1\u7740\u4ED6\u4E0A\u6D6E\u3002\u540C\u4F34\u6B64\u524D\u6CA1\u6709\u505A\u8FC7\u4EFB\u4F55\u6C42\u6551\u52A8\u4F5C\uFF0C\u4E0A\u5CB8\u540E\u5374\u4E00\u76F4\u5728\u9053\u8C22\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u6F5C\u6C34\u5458\u547C\u5438\u65F6\u4F1A\u4E0D\u65AD\u547C\u51FA\u6C14\u6CE1\uFF0C\u4ED6\u53D1\u73B0\u540C\u4F34\u5F88\u4E45\u6CA1\u6709\u5192\u51FA\u4E00\u4E2A\u6C14\u6CE1\u3002\u540C\u4F34\u7684\u6C14\u74F6\u5DF2\u7ECF\u8017\u5C3D\uFF0C\u5374\u56E0\u4E3A\u7A92\u606F\u524D\u7684\u6050\u614C\u548C\u6C2E\u9189\uFF0C\u6CA1\u6709\u53D1\u51FA\u6C42\u6551\u624B\u52BF\uFF0C\u5DF2\u7ECF\u5C4F\u606F\u50F5\u4F4F\u3002\u4ED6\u7ACB\u5373\u5206\u4EAB\u5907\u7528\u6C14\u6E90\u5E76\u5E26\u4ED6\u4E0A\u5347\uFF0C\u6240\u4EE5\u540C\u4F34\u624D\u5F97\u6551\u3002",
+    keyClues: ["\u547C\u5438\u4F1A\u4EA7\u751F\u6C14\u6CE1", "\u540C\u4F34\u5F88\u4E45\u6CA1\u6709\u5192\u6C14\u6CE1\uFF0C\u8BF4\u660E\u6C14\u5DF2\u8017\u5C3D", "\u540C\u4F34\u6CA1\u6709\u6C42\u6551\uFF0C\u4ED6\u9760\u89C2\u5BDF\u53D1\u73B0\u5E76\u5206\u4EAB\u6C14\u6E90"]
+  },
+  {
+    id: "soup-31",
+    title: "\u80CC\u5728\u8EAB\u540E\u7684\u624B",
+    difficulty: "hard",
+    surface: "\u8001\u7535\u5DE5\u4FEE\u914D\u7535\u7BB1\u65F6\uFF0C\u603B\u662F\u628A\u4E00\u53EA\u624B\u80CC\u5728\u8EAB\u540E\uFF0C\u54EA\u6015\u5E72\u6D3B\u5F88\u8D39\u52B2\u3002\u5F92\u5F1F\u89C9\u5F97\u4ED6\u5728\u6446\u67B6\u5B50\uFF0C\u8001\u7535\u5DE5\u53EA\u8BF4\u4E86\u4E00\u53E5\uFF1A\u201C\u8FD9\u6837\u5C31\u6B7B\u4E0D\u4E86\u3002\u201D\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u7535\u6D41\u8981\u5F62\u6210\u56DE\u8DEF\u624D\u4F1A\u4F24\u4EBA\u3002\u5982\u679C\u4E24\u53EA\u624B\u540C\u65F6\u63A5\u89E6\u5E26\u7535\u4F53\u548C\u5176\u4ED6\u5BFC\u4F53\uFF0C\u7535\u6D41\u4F1A\u4ECE\u4E00\u53EA\u624B\u8FDB\u5165\u3001\u4ECE\u53E6\u4E00\u53EA\u624B\u6D41\u51FA\uFF0C\u6A2A\u7A7F\u80F8\u8154\u548C\u5FC3\u810F\uFF0C\u6781\u6613\u81F4\u547D\u3002\u5355\u624B\u64CD\u4F5C\u3001\u53E6\u4E00\u53EA\u624B\u80CC\u5728\u8EAB\u540E\uFF0C\u7535\u6D41\u5373\u4F7F\u901A\u8FC7\u8EAB\u4F53\u4E5F\u4E0D\u4F1A\u6A2A\u7A7F\u5FC3\u810F\uFF0C\u5927\u5927\u964D\u4F4E\u81F4\u547D\u98CE\u9669\u3002",
+    keyClues: ["\u7535\u6D41\u8981\u5F62\u6210\u56DE\u8DEF\u624D\u4F1A\u4F24\u4EBA", "\u53CC\u624B\u89E6\u7535\u65F6\u7535\u6D41\u4F1A\u7A7F\u8FC7\u5FC3\u810F", "\u5355\u624B\u64CD\u4F5C\u662F\u4E3A\u4E86\u907F\u514D\u7535\u6D41\u6A2A\u7A7F\u80F8\u8154"]
+  },
+  {
+    id: "soup-32",
+    title: "\u5939\u751F\u7684\u7C73\u996D",
+    difficulty: "hard",
+    surface: "\u767B\u5C71\u961F\u5728\u8425\u5730\u716E\u996D\uFF0C\u6C34\u70E7\u5F00\u4E86\u5F88\u4E45\uFF0C\u7C73\u996D\u5374\u600E\u4E48\u4E5F\u716E\u4E0D\u719F\u3002\u961F\u957F\u5C1D\u4E86\u4E00\u53E3\uFF0C\u6CA1\u6709\u8D23\u602A\u4EFB\u4F55\u4EBA\uFF0C\u5F53\u665A\u5C31\u4E0B\u4EE4\u5168\u961F\u6574\u7406\u88C5\u5907\u4E0B\u64A4\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u7C73\u996D\u716E\u4E0D\u719F\u662F\u56E0\u4E3A\u6C14\u538B\u4F4E\uFF0C\u6C34\u5728\u4E0D\u5230100\u2103\u5C31\u6CB8\u817E\uFF0C\u6E29\u5EA6\u4E0D\u591F\u3002\u8425\u5730\u7684\u6D77\u62D4\u5DF2\u7ECF\u9AD8\u5230\u8BA9\u6C34\u7684\u6CB8\u70B9\u660E\u663E\u4E0B\u964D\uFF0C\u4E5F\u5C31\u662F\u6D77\u62D4\u8FC7\u9AD8\u3002\u961F\u957F\u636E\u6B64\u5224\u65AD\u8FD9\u4E2A\u9AD8\u5EA6\u5DF2\u7ECF\u8D85\u51FA\u961F\u5458\u80FD\u5B89\u5168\u9002\u5E94\u7684\u8303\u56F4\uFF0C\u7EE7\u7EED\u505C\u7559\u4F1A\u6709\u4E25\u91CD\u9AD8\u539F\u53CD\u5E94\u7684\u5371\u9669\uFF0C\u6240\u4EE5\u51B3\u5B9A\u4E0B\u64A4\u3002",
+    keyClues: ["\u6C34\u7684\u6CB8\u70B9\u968F\u6C14\u538B\u964D\u4F4E\u800C\u4E0B\u964D", "\u7C73\u996D\u716E\u4E0D\u719F\u8BF4\u660E\u8425\u5730\u6D77\u62D4\u6781\u9AD8", "\u7EE7\u7EED\u505C\u7559\u6709\u9AD8\u539F\u53CD\u5E94\u7684\u5371\u9669\uFF0C\u6240\u4EE5\u4E0B\u64A4"]
+  },
+  {
+    id: "soup-33",
+    title: "\u4E95\u5E95\u7684\u9633\u5149",
+    difficulty: "hard",
+    surface: "\u4E24\u5343\u591A\u5E74\u524D\uFF0C\u4E00\u4F4D\u5B66\u8005\u542C\u8BF4\u5357\u65B9\u4E00\u5EA7\u57CE\u5E02\u5728\u590F\u81F3\u6B63\u5348\u7684\u9633\u5149\u80FD\u76F4\u76F4\u7167\u8FDB\u6DF1\u4E95\u7684\u4E95\u5E95\u3002\u4ED6\u6CA1\u6709\u53BB\u770B\u8FD9\u4E2A\u5947\u89C2\uFF0C\u800C\u662F\u5728\u81EA\u5DF1\u6240\u5728\u7684\u57CE\u5E02\u540C\u4E00\u65F6\u523B\u63D2\u4E86\u4E00\u6839\u7AF9\u7AFF\uFF0C\u91CF\u5B8C\u5F71\u5B50\u540E\uFF0C\u8BF4\u51FA\u4E86\u4E00\u4E2A\u5173\u4E8E\u6574\u4E2A\u4E16\u754C\u7684\u60CA\u4EBA\u6570\u5B57\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u9633\u5149\u76F4\u5C04\u4E95\u5E95\uFF0C\u8BF4\u660E\u90A3\u4E00\u523B\u592A\u9633\u5C31\u5728\u90A3\u5EA7\u57CE\u5E02\u7684\u6B63\u5934\u9876\uFF1B\u800C\u5728\u4ED6\u6240\u5728\u7684\u57CE\u5E02\uFF0C\u540C\u4E00\u65F6\u523B\u7AF9\u7AFF\u6709\u5F71\u5B50\uFF0C\u8BF4\u660E\u592A\u9633\u4E0D\u5728\u5934\u9876\u3002\u7531\u5F71\u5B50\u957F\u5EA6\u53EF\u4EE5\u7B97\u51FA\u4E24\u5730\u9633\u5149\u7684\u5939\u89D2\uFF0C\u518D\u4E58\u4EE5\u4E24\u5730\u4E4B\u95F4\u7684\u8DDD\u79BB\uFF0C\u5C31\u80FD\u63A8\u7B97\u51FA\u5730\u7403\u7684\u5468\u957F\uFF0C\u4E5F\u8BF4\u660E\u5730\u7403\u662F\u7403\u5F62\u7684\u3002",
+    keyClues: ["\u4E95\u5E95\u6709\u9633\u5149\uFF0C\u8BF4\u660E\u592A\u9633\u5728\u90A3\u5EA7\u57CE\u5E02\u7684\u6B63\u5934\u9876", "\u53E6\u4E00\u5EA7\u57CE\u5E02\u540C\u4E00\u65F6\u523B\u7AFF\u5F71\u4E0D\u4E3A\u96F6", "\u7528\u5F71\u5B50\u5939\u89D2\u548C\u4E24\u5730\u8DDD\u79BB\u63A8\u7B97\u5730\u7403\u5468\u957F"]
+  }
+];
+var RANDOM_SOUP_PUZZLES = BUILTIN_SOUP_PUZZLES.filter((item) => item.difficulty !== "easy");
+
 // src/game/soup/core.ts
 var SOUP_VERDICT_LABELS = {
   yes: "\u662F",
@@ -5140,6 +5381,7 @@ function soupStatusLabel(game) {
   if (game.status === "waiting_human") return "\u7B49\u5F85\u4F60\u63D0\u95EE/\u7834\u6848";
   const map = {
     setup: "\u51C6\u5907\u4E2D",
+    host_compose: "\u6C64\u4E3B\u6784\u601D\u539F\u521B\u8C1C\u9898\u4E2D",
     question: `\u63D0\u95EE\u63A8\u7406\uFF08${game.questionsAsked}/${game.maxQuestions}\uFF09`,
     host_judge: `\u6C64\u4E3B\u88C1\u5B9A\u4E2D\uFF08${game.questionsAsked}/${game.maxQuestions}\uFF09`,
     final_solve: "\u6700\u7EC8\u7834\u6848\u9648\u8FF0",
@@ -5298,9 +5540,18 @@ function renderSoupGameView(container, game, state2, helpers) {
   dashboard.append(hero);
   const surfaceCard = document.createElement("div");
   surfaceCard.className = "soup-surface-card";
-  surfaceCard.innerHTML = `<strong>\u{1F963} \u6C64\u9762\u300A${game.puzzle.title}\u300B</strong><div style="margin-top:4px">${helpers.renderMarkdown(game.puzzle.surface)}</div>`;
+  if (game.puzzle.surface) {
+    const heading2 = document.createElement("strong");
+    heading2.textContent = `\u{1F963} \u6C64\u9762\u300A${game.puzzle.title}\u300B`;
+    const surfaceBody = document.createElement("div");
+    surfaceBody.style.marginTop = "4px";
+    surfaceBody.innerHTML = helpers.renderMarkdown(game.puzzle.surface);
+    surfaceCard.append(heading2, surfaceBody);
+  } else {
+    surfaceCard.textContent = "\u{1F963} \u6C64\u4E3B\u6B63\u5728\u6784\u601D\u4E00\u9053\u5168\u65B0\u7684\u539F\u521B\u8C1C\u9898\uFF0C\u6C64\u9762\u7A0D\u540E\u516C\u5E03\u2026";
+  }
   dashboard.append(surfaceCard);
-  if (godView || game.status === "ended") {
+  if ((godView || game.status === "ended") && game.puzzle.truth) {
     const truthCard = document.createElement("div");
     truthCard.className = "werewolf-role-private";
     truthCard.textContent = `\u3010${game.status === "ended" ? "\u6C64\u5E95\u63ED\u6653" : "\u4E0A\u5E1D\u89C6\u89D2 \xB7 \u6C64\u5E95\u771F\u76F8"}\u3011${game.puzzle.truth}`;
@@ -5361,7 +5612,7 @@ function renderSoupGameView(container, game, state2, helpers) {
     const thinking = document.createElement("div");
     thinking.className = "werewolf-thinking";
     const progress = game.pendingTurn.phase === "preparing" ? "\u6B63\u5728\u53D1\u9001" : game.pendingTurn.responseStartedAt ? "\u6B63\u5728\u751F\u6210" : "\u7B49\u5F85\u7F51\u9875\u54CD\u5E94";
-    const actorLabel = game.pendingTurn.seat === 0 ? `\u{1F3A9} \u6C64\u4E3B\uFF08${helpers.providerLabel(game.pendingTurn.provider)}\uFF09\u6B63\u5728\u6BD4\u5BF9\u6C64\u5E95\u88C1\u5B9A\u2026` : `${game.pendingTurn.seat}\u53F7\u4FA6\u63A2\uFF08${helpers.providerLabel(game.pendingTurn.provider)}\uFF09\u6B63\u5728\u63A8\u7406\u53D1\u95EE\u2026`;
+    const actorLabel = game.pendingTurn.kind === "host_compose" ? `\u{1F3A9} \u6C64\u4E3B\uFF08${helpers.providerLabel(game.pendingTurn.provider)}\uFF09\u6B63\u5728\u539F\u521B\u4E00\u9053\u5168\u65B0\u7684\u6D77\u9F9F\u6C64\u2026` : game.pendingTurn.seat === 0 ? `\u{1F3A9} \u6C64\u4E3B\uFF08${helpers.providerLabel(game.pendingTurn.provider)}\uFF09\u6B63\u5728\u6BD4\u5BF9\u6C64\u5E95\u88C1\u5B9A\u2026` : `${game.pendingTurn.seat}\u53F7\u4FA6\u63A2\uFF08${helpers.providerLabel(game.pendingTurn.provider)}\uFF09\u6B63\u5728\u63A8\u7406\u53D1\u95EE\u2026`;
     thinking.textContent = `${actorLabel} \xB7 ${progress}`;
     dashboard.append(thinking);
   }
@@ -5909,9 +6160,18 @@ function renderWerewolfGame(game) {
   if (game.pendingTurn || game.pendingParallelTurns?.length) {
     const thinking = document.createElement("div");
     thinking.className = "werewolf-thinking";
-    const current = game.pendingTurn ?? game.pendingParallelTurns?.[0];
-    const progress = current?.phase === "preparing" ? "\u6B63\u5728\u53D1\u9001\u6307\u4EE4" : current?.responseStartedAt ? "\u5DF2\u6536\u5230\u56DE\u590D\uFF0C\u7B49\u5F85\u751F\u6210\u5B8C\u6210" : current?.submissionUnconfirmedAt ? "\u53D1\u9001\u672A\u83B7\u786E\u8BA4\uFF0C\u6301\u7EED\u76D1\u542C\u7F51\u9875\u56DE\u590D" : "\u5DF2\u53D1\u9001\uFF0C\u7B49\u5F85\u7F51\u9875\u56DE\u590D";
-    thinking.textContent = (game.phase === "day_vote" || game.phase === "day_tiebreak_vote" ? `\u6295\u7968\u5904\u7406\u4E2D\u2026${godView && current ? `\uFF08\u5F53\u524D ${current.seat}\u53F7 \xB7 ${providerLabel(current.provider)}\uFF09` : ""}` : canRevealPendingWerewolfActor(game) && game.pendingTurn ? `${game.pendingTurn.seat}\u53F7 \xB7 ${providerLabel(game.pendingTurn.provider)} \u6B63\u5728\u601D\u8003\u2026` : werewolfProgressLabel(game)) + ` \xB7 ${progress}`;
+    const parallelTurns = game.pendingParallelTurns ?? [];
+    const current = game.pendingTurn ?? parallelTurns[0];
+    const anyStreaming = Boolean(game.pendingTurn?.responseStartedAt || parallelTurns.some((t) => t.responseStartedAt));
+    const allPreparing = !game.pendingTurn ? parallelTurns.length > 0 && parallelTurns.every((t) => t.phase === "preparing") : game.pendingTurn.phase === "preparing";
+    const progress = allPreparing ? "\u6B63\u5728\u53D1\u9001\u6307\u4EE4" : anyStreaming ? "\u5DF2\u6536\u5230\u56DE\u590D\uFF0C\u7B49\u5F85\u751F\u6210\u5B8C\u6210" : current?.submissionUnconfirmedAt ? "\u53D1\u9001\u672A\u83B7\u786E\u8BA4\uFF0C\u6301\u7EED\u76D1\u542C\u7F51\u9875\u56DE\u590D" : "\u5DF2\u53D1\u9001\uFF0C\u7B49\u5F85\u7F51\u9875\u56DE\u590D";
+    if (game.phase === "day_vote" || game.phase === "day_tiebreak_vote") {
+      const count = parallelTurns.length || (current ? 1 : 0);
+      const actorsText = godView && parallelTurns.length ? `\uFF08${parallelTurns.map((t) => `${t.seat}\u53F7\xB7${providerLabel(t.provider)}`).join("\u3001")}\uFF09` : godView && current ? `\uFF08\u5F53\u524D ${current.seat}\u53F7 \xB7 ${providerLabel(current.provider)}\uFF09` : "";
+      thinking.textContent = `${count > 1 ? `\u5E76\u53D1\u6295\u7968\u8FDB\u884C\u4E2D\uFF08${count} \u4F4D AI \u540C\u65F6\u6295\u7968\u4E2D\uFF09\u2026` : "\u6295\u7968\u5904\u7406\u4E2D\u2026"}${actorsText} \xB7 ${progress}`;
+    } else {
+      thinking.textContent = (canRevealPendingWerewolfActor(game) && game.pendingTurn ? `${game.pendingTurn.seat}\u53F7 \xB7 ${providerLabel(game.pendingTurn.provider)} \u6B63\u5728\u601D\u8003\u2026` : werewolfProgressLabel(game)) + ` \xB7 ${progress}`;
+    }
     dashboard.append(thinking);
   }
   if ((game.status === "paused" || game.status === "error") && game.lastError) {
@@ -6305,8 +6565,10 @@ function renderSoup() {
     title.textContent = "\u{1F963} AI \u6D77\u9F9F\u6C64\uFF08\u60C5\u5883\u63A8\u7406\uFF09";
     const setup = state.soupSetup;
     const needed = setup.detectiveCount - (setup.includeHuman ? 1 : 0);
+    const hostId = state.settings.soupHostProvider;
+    const puzzleLabel = setup.puzzleId === "ai_host" ? `\u8C1C\u9898\uFF1A\u6C64\u4E3B\u73B0\u573A\u539F\u521B\uFF08${setup.aiPuzzleDifficulty === "easy" ? "\u7B80\u5355" : setup.aiPuzzleDifficulty === "hard" ? "\u70E7\u8111" : "\u4E2D\u7B49"}${setup.aiPuzzleTheme ? `\xB7${setup.aiPuzzleTheme}` : ""}\uFF09` : "\u8C1C\u9898\uFF1A\u81EA\u5B9A\u4E49";
     const body = document.createElement("p");
-    body.textContent = `\u6C64\u4E3B\uFF1A${providerLabel(setup.hostProviderId)} \xB7 \u4FA6\u63A2\u56E2\uFF1A${setup.includeHuman ? "\u4F60 + " : ""}${needed} \u540D AI\uFF08\u9650 ${setup.maxQuestions} \u95EE\uFF09\u3002\u4FA6\u63A2\u8F6E\u6D41\u63D0\u300C\u662F/\u4E0D\u662F\u300D\u5C01\u95ED\u95EE\u9898\uFF0C\u62BD\u4E1D\u5265\u8327\u8FD8\u539F\u79BB\u5947\u6545\u4E8B\u80CC\u540E\u7684\u5B8C\u6574\u771F\u76F8\u3002`;
+    body.textContent = `\u6C64\u4E3B\uFF1A${providerLabel(hostId)} \xB7 ${puzzleLabel} \xB7 \u4FA6\u63A2\u56E2\uFF1A${setup.includeHuman ? "\u4F60 + " : ""}${needed} \u540D AI\uFF08\u9650 ${setup.maxQuestions} \u95EE\uFF09\u3002\u4FA6\u63A2\u8F6E\u6D41\u63D0\u300C\u662F/\u4E0D\u662F\u300D\u5C01\u95ED\u95EE\u9898\uFF0C\u62BD\u4E1D\u5265\u8327\u8FD8\u539F\u79BB\u5947\u6545\u4E8B\u80CC\u540E\u7684\u5B8C\u6574\u771F\u76F8\u3002`;
     card.append(title, body);
     messagesEl.append(card);
     return;
@@ -6931,7 +7193,7 @@ function renderSoupControls() {
   if (!game) {
     actionButton.textContent = "\u5F00\u59CB";
     actionButton.classList.remove("danger");
-    status.textContent = `\u6C64\u4E3B ${providerLabel(state.soupSetup.hostProviderId)} \xB7 \u5F85\u5F00\u59CB`;
+    status.textContent = `\u6C64\u4E3B ${providerLabel(state.settings.soupHostProvider)} \xB7 \u5F85\u5F00\u59CB`;
     return;
   }
   actionButton.textContent = game.status === "running" || game.status === "waiting_human" ? "\u4E2D\u65AD" : game.status === "paused" || game.status === "error" ? "\u7EE7\u7EED" : game.status === "ended" ? "\u65B0\u5C40" : "\u5F00\u59CB";
@@ -6949,7 +7211,7 @@ async function handleSoupAction() {
   let launch;
   try {
     if (!game) {
-      const setup = state.soupSetup;
+      const setup = { ...state.soupSetup, hostProviderId: state.settings.soupHostProvider };
       const neededDet = setup.detectiveCount - (setup.includeHuman ? 1 : 0);
       const detPool = state.settings.soupProviders.filter((id2) => providerById[id2]?.enabled && id2 !== setup.hostProviderId);
       if (detPool.length < neededDet) {
@@ -7306,13 +7568,91 @@ function providerOptionBase(providerId, checked) {
   const tip = availability?.reason ?? (statusState === "ready" ? "\u5DF2\u767B\u5F55\uFF0C\u53EF\u7528" : statusState === "error" ? "\u4E0D\u53EF\u7528\u6216\u672A\u767B\u5F55" : "\u672A\u68C0\u6D4B\u6216\u9875\u9762\u672A\u6253\u5F00");
   statusDot.setAttribute("aria-label", tip);
   statusDot.title = tip;
-  row.append(checkbox, icon, name, statusDot);
+  row.append(checkbox, icon, name);
+  if (provider.category === "agent") {
+    const agentBadge = document.createElement("span");
+    agentBadge.className = "provider-agent-badge";
+    agentBadge.textContent = "Agent";
+    agentBadge.title = "\u652F\u6301\u591A\u6B65\u5DE5\u5177\u8C03\u7528\u4E0E\u957F\u65F6\u4EFB\u52A1\u6267\u884C\u7684\u529E\u516C/\u667A\u80FD\u4F53\u5E73\u53F0";
+    row.append(agentBadge);
+  }
+  row.append(statusDot);
   if (!provider.enabled) {
     const badge = document.createElement("small");
     badge.textContent = "\u5F85\u63A5\u5165";
     row.append(badge);
   }
   return { row, checkbox };
+}
+function summarizeProvidersBadge(list2, prefix = "") {
+  const valid = list2.filter((id2) => providerById[id2]?.enabled);
+  if (!valid.length) return prefix ? `${prefix} \xB7 \u672A\u9009\u6A21\u578B` : "\u672A\u9009\u6A21\u578B";
+  const preview = valid.slice(0, 2).map(providerLabel).join("\u3001") + (valid.length > 2 ? ` \u7B49${valid.length}\u4E2A` : "");
+  return prefix ? `${prefix} \xB7 ${preview}` : `\u5DF2\u9009 ${valid.length} \xB7 ${preview}`;
+}
+function updateSettingsSummaryBadges() {
+  const setBadge = (idValue, text2) => {
+    const node = document.getElementById(idValue);
+    if (node) node.textContent = text2;
+  };
+  setBadge("qaSummaryBadge", summarizeProvidersBadge(state.settings.qaProviders));
+  setBadge("roundtableSummaryBadge", summarizeProvidersBadge(state.settings.roundtableProviders));
+  setBadge(
+    "werewolfSummaryBadge",
+    summarizeProvidersBadge(
+      state.settings.werewolfProviders,
+      `${state.werewolfSetup.playerCount}\u4EBA${state.werewolfSetup.includeHuman ? "(\u542B\u4F60)" : ""}`
+    )
+  );
+  setBadge(
+    "clocktowerSummaryBadge",
+    summarizeProvidersBadge(
+      state.settings.clocktowerProviders,
+      `${state.clocktowerSetup.playerCount}\u4EBA${state.clocktowerSetup.includeHuman ? "(\u542B\u4F60)" : ""}`
+    )
+  );
+  setBadge(
+    "undercoverSummaryBadge",
+    summarizeProvidersBadge(
+      state.settings.undercoverProviders,
+      `${state.undercoverSetup.playerCount}\u4EBA${state.undercoverSetup.includeHuman ? "(\u542B\u4F60)" : ""}`
+    )
+  );
+  const hostLabel = providerLabel(state.settings.soupHostProvider);
+  const detCount = state.soupSetup.detectiveCount;
+  setBadge("soupSummaryBadge", `\u6C64\u4E3B ${hostLabel} \xB7 ${detCount}\u4FA6\u63A2`);
+}
+function renderGlobalProviderStatusStrip() {
+  const strip = document.getElementById("globalProviderStatusStrip");
+  if (!strip) return;
+  strip.replaceChildren();
+  for (const provider of PROVIDERS) {
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = "provider-status-pill";
+    const availability = providerAvailability.get(provider.id);
+    const statusState = availability?.state ?? "unknown";
+    const tip = `${provider.label}\uFF1A${availability?.reason ?? (statusState === "ready" ? "\u5DF2\u767B\u5F55\u5C31\u7EEA\uFF08\u70B9\u51FB\u5207\u6362\u81F3\u7F51\u9875\uFF09" : statusState === "error" ? "\u672A\u767B\u5F55\u6216\u4E0D\u53EF\u7528\uFF08\u70B9\u51FB\u6253\u5F00\u7F51\u9875\u767B\u5F55\uFF09" : "\u9875\u9762\u672A\u6253\u5F00\u6216\u672A\u68C0\u6D4B\uFF08\u70B9\u51FB\u6253\u5F00\u7F51\u9875\uFF09")}`;
+    pill.title = tip;
+    pill.setAttribute("aria-label", tip);
+    const icon = document.createElement("img");
+    icon.src = providerIconUrl(provider.id);
+    icon.alt = "";
+    const label = document.createElement("span");
+    label.className = "provider-status-pill-name";
+    label.textContent = provider.label;
+    const dot = document.createElement("span");
+    dot.className = `provider-status-dot ${statusState}`;
+    pill.append(icon, label, dot);
+    pill.addEventListener("click", () => {
+      void runtimeMessage({ type: "OPEN_PROVIDER", provider: provider.id, focus: true }).then(() => {
+        window.setTimeout(() => {
+          void refreshProviderAvailability([provider.id]);
+        }, 2500);
+      }).catch((error) => showComposerError(error.message));
+    });
+    strip.append(pill);
+  }
 }
 function createPresetSelect(selectedId, title, onChange) {
   const select = document.createElement("select");
@@ -7353,6 +7693,7 @@ function renderOrderedProviderChecklist(containerId, getList, setList, extraCont
         if (idx >= 0) next.splice(idx, 1);
       }
       await setList(next);
+      updateSettingsSummaryBadges();
       renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
     });
     const extra = extraControl?.(provider.id);
@@ -7369,6 +7710,7 @@ function renderOrderedProviderChecklist(containerId, getList, setList, extraCont
         const next = [...getList()];
         [next[index - 1], next[index]] = [next[index], next[index - 1]];
         await setList(next);
+        updateSettingsSummaryBadges();
         renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
       });
       const down = document.createElement("button");
@@ -7381,6 +7723,7 @@ function renderOrderedProviderChecklist(containerId, getList, setList, extraCont
         const next = [...getList()];
         [next[index + 1], next[index]] = [next[index], next[index + 1]];
         await setList(next);
+        updateSettingsSummaryBadges();
         renderOrderedProviderChecklist(containerId, getList, setList, extraControl);
       });
       row.append(up, down);
@@ -7397,6 +7740,7 @@ function renderQaSettings() {
       const set = new Set(state.settings.qaProviders);
       checkbox.checked ? set.add(provider.id) : set.delete(provider.id);
       state.settings.qaProviders = PROVIDERS.map((item) => item.id).filter((providerId) => set.has(providerId));
+      updateSettingsSummaryBadges();
       await saveState2(state);
     });
     if (provider.enabled) {
@@ -7416,8 +7760,11 @@ function syncBlankExpertSessionAssignments() {
 async function persistWerewolfSettings() {
   state.werewolfSetup.providerIds = [...state.settings.werewolfProviders];
   state.werewolfSetup.presetId = `werewolf-v1-${state.werewolfSetup.playerCount}`;
+  const setupSnapshot = structuredClone(state.werewolfSetup);
+  updateSettingsSummaryBadges();
   await saveState2(state);
-  await runtimeMessage({ type: "UPDATE_WEREWOLF_SETUP", setup: state.werewolfSetup });
+  state.werewolfSetup = structuredClone(setupSnapshot);
+  await runtimeMessage({ type: "UPDATE_WEREWOLF_SETUP", setup: setupSnapshot });
 }
 function populateSeatOptions(select, maxSeat, current, enabled) {
   select.replaceChildren();
@@ -7472,8 +7819,11 @@ function renderWerewolfSettings() {
 }
 async function persistClocktowerSettings() {
   state.clocktowerSetup.providerIds = [...state.settings.clocktowerProviders];
+  const setupSnapshot = structuredClone(state.clocktowerSetup);
+  updateSettingsSummaryBadges();
   await saveState2(state);
-  await runtimeMessage({ type: "UPDATE_CLOCKTOWER_SETUP", setup: state.clocktowerSetup });
+  state.clocktowerSetup = structuredClone(setupSnapshot);
+  await runtimeMessage({ type: "UPDATE_CLOCKTOWER_SETUP", setup: setupSnapshot });
 }
 function renderClocktowerSettings() {
   const countSelect = el("clocktowerPlayerCount");
@@ -7522,8 +7872,11 @@ function renderClocktowerSettings() {
 }
 async function persistUndercoverSettings() {
   state.undercoverSetup.providerIds = [...state.settings.undercoverProviders];
+  const setupSnapshot = structuredClone(state.undercoverSetup);
+  updateSettingsSummaryBadges();
   await saveState2(state);
-  await runtimeMessage({ type: "UPDATE_UNDERCOVER_SETUP", setup: state.undercoverSetup });
+  state.undercoverSetup = structuredClone(setupSnapshot);
+  await runtimeMessage({ type: "UPDATE_UNDERCOVER_SETUP", setup: setupSnapshot });
 }
 function renderUndercoverSettings() {
   const countSelect = el("undercoverPlayerCount");
@@ -7584,8 +7937,11 @@ function renderUndercoverSettings() {
 async function persistSoupSettings() {
   state.soupSetup.hostProviderId = state.settings.soupHostProvider;
   state.soupSetup.detectiveProviderIds = [...state.settings.soupProviders];
+  const setupSnapshot = structuredClone(state.soupSetup);
+  updateSettingsSummaryBadges();
   await saveState2(state);
-  await runtimeMessage({ type: "UPDATE_SOUP_SETUP", setup: state.soupSetup });
+  state.soupSetup = structuredClone(setupSnapshot);
+  await runtimeMessage({ type: "UPDATE_SOUP_SETUP", setup: setupSnapshot });
 }
 function renderSoupSettings() {
   const hostSelect = el("soupHostProviderSelect");
@@ -7607,8 +7963,7 @@ function renderSoupSettings() {
   hostSelect.value = state.settings.soupHostProvider;
   puzzleSelect.replaceChildren();
   for (const [val, label] of [
-    ["random", "\u968F\u673A\u62BD\u53D6\u9898\u5E93"],
-    ...BUILTIN_SOUP_PUZZLES.map((p) => [p.id, `\u300A${p.title}\u300B(${p.difficulty === "easy" ? "\u7B80\u5355" : p.difficulty === "medium" ? "\u4E2D\u7B49" : "\u70E7\u8111"})`]),
+    ["ai_host", "\u{1F916} AI \u6C64\u4E3B\u73B0\u573A\u539F\u521B\u51FA\u9898\uFF08\u63A8\u8350\uFF0C\u6BCF\u5C40\u4E0D\u91CD\u6837\uFF09"],
     ["custom", "\u81EA\u5B9A\u4E49\u6C64\u9762\u4E0E\u6C64\u5E95"]
   ]) {
     const opt = document.createElement("option");
@@ -7616,8 +7971,17 @@ function renderSoupSettings() {
     opt.textContent = label;
     puzzleSelect.append(opt);
   }
-  puzzleSelect.value = state.soupSetup.puzzleId || "random";
-  customWrap.classList.toggle("hidden", puzzleSelect.value !== "custom");
+  puzzleSelect.value = state.soupSetup.puzzleId || "ai_host";
+  const aiWrap = el("soupAiFields");
+  const aiTheme = el("soupAiTheme");
+  const aiDifficulty = el("soupAiDifficulty");
+  const syncPuzzleFields = () => {
+    customWrap.classList.toggle("hidden", puzzleSelect.value !== "custom");
+    aiWrap.classList.toggle("hidden", puzzleSelect.value !== "ai_host");
+  };
+  syncPuzzleFields();
+  aiTheme.value = state.soupSetup.aiPuzzleTheme ?? "";
+  aiDifficulty.value = state.soupSetup.aiPuzzleDifficulty ?? "medium";
   customSurface.value = state.soupSetup.customSurface ?? "";
   customTruth.value = state.soupSetup.customTruth ?? "";
   detCount.value = String(state.soupSetup.detectiveCount);
@@ -7639,7 +8003,16 @@ function renderSoupSettings() {
   };
   puzzleSelect.onchange = async () => {
     state.soupSetup.puzzleId = puzzleSelect.value;
-    customWrap.classList.toggle("hidden", puzzleSelect.value !== "custom");
+    syncPuzzleFields();
+    await persistSoupSettings();
+    if (state.activeMode === "soup" && !activeSoupGame()) renderMode();
+  };
+  aiTheme.onchange = async () => {
+    state.soupSetup.aiPuzzleTheme = aiTheme.value.trim() || void 0;
+    await persistSoupSettings();
+  };
+  aiDifficulty.onchange = async () => {
+    state.soupSetup.aiPuzzleDifficulty = aiDifficulty.value;
     await persistSoupSettings();
   };
   maxQ.onchange = async () => {
@@ -7676,17 +8049,32 @@ function renderSoupSettings() {
     }
   );
 }
+var lastRenderedSettingsKey = "";
+function computeSettingsFingerprint(s) {
+  return JSON.stringify([
+    s.settings,
+    s.werewolfSetup,
+    s.clocktowerSetup,
+    s.undercoverSetup,
+    s.soupSetup,
+    s.expertPresets
+  ]);
+}
 function renderSettings() {
+  lastRenderedSettingsKey = computeSettingsFingerprint(state);
+  renderGlobalProviderStatusStrip();
   const acceleration = el("replyAccelerationMode");
   acceleration.value = state.settings.replyAccelerationMode ?? "background_pump";
   acceleration.onchange = () => {
     state.settings.replyAccelerationMode = acceleration.value;
+    lastRenderedSettingsKey = computeSettingsFingerprint(state);
     void saveState2(state).catch((error) => showComposerError(error instanceof Error ? error.message : String(error)));
   };
   const godViewToggle = el("spectatorGodViewToggle");
   godViewToggle.checked = Boolean(state.settings.spectatorGodView);
   godViewToggle.onchange = () => {
     state.settings.spectatorGodView = godViewToggle.checked;
+    lastRenderedSettingsKey = computeSettingsFingerprint(state);
     renderMode();
     void saveState2(state).catch((error) => showComposerError(error instanceof Error ? error.message : String(error)));
   };
@@ -7698,6 +8086,7 @@ function renderSettings() {
       state.settings.roundtableProviders = next;
       syncBlankExpertSessionAssignments();
       await saveState2(state);
+      lastRenderedSettingsKey = computeSettingsFingerprint(state);
       if (state.activeMode === "roundtable" || state.activeMode === "expert") renderMessages();
     },
     (pid) => providerById[pid].enabled ? createPresetSelect(state.settings.expertPresetByProvider[pid], `${providerById[pid].label} \u4E13\u5BB6\u9884\u8BBE`, async (presetId) => {
@@ -7705,12 +8094,14 @@ function renderSettings() {
       else delete state.settings.expertPresetByProvider[pid];
       syncBlankExpertSessionAssignments();
       await saveState2(state);
+      lastRenderedSettingsKey = computeSettingsFingerprint(state);
     }) : null
   );
   renderWerewolfSettings();
   renderClocktowerSettings();
   renderUndercoverSettings();
   renderSoupSettings();
+  updateSettingsSummaryBadges();
 }
 function actionIconButton(icon, title) {
   const button = document.createElement("button");
@@ -8316,6 +8707,11 @@ function openOverlay(idValue) {
 function closeOverlay(idValue) {
   el(idValue).classList.add("hidden");
 }
+function isEditingInsideOverlay(overlay) {
+  const active = document.activeElement;
+  if (!active || !overlay.contains(active)) return false;
+  return active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement;
+}
 function applyIncomingState(loaded) {
   state = loaded;
   uiBaseline = structuredClone(state);
@@ -8323,8 +8719,17 @@ function applyIncomingState(loaded) {
   ensureActiveSession("roundtable");
   ensureActiveSession("expert");
   renderMode();
-  if (!el("settingsOverlay").classList.contains("hidden")) renderSettings();
-  if (!el("expertOverlay").classList.contains("hidden")) renderExpertPresets();
+  const settingsOverlay = el("settingsOverlay");
+  if (!settingsOverlay.classList.contains("hidden")) {
+    const nextKey = computeSettingsFingerprint(state);
+    if (nextKey !== lastRenderedSettingsKey && !isEditingInsideOverlay(settingsOverlay)) {
+      renderSettings();
+    } else {
+      updateSettingsSummaryBadges();
+    }
+  }
+  const expertOverlay = el("expertOverlay");
+  if (!expertOverlay.classList.contains("hidden") && !isEditingInsideOverlay(expertOverlay)) renderExpertPresets();
   if (!el("historyOverlay").classList.contains("hidden")) renderHistory();
 }
 async function refreshStateFromStorage() {
@@ -8366,6 +8771,15 @@ function wireEvents() {
     renderSettings();
     openOverlay("settingsOverlay");
     void refreshProviderAvailability(PROVIDERS.map((provider) => provider.id));
+  });
+  el("refreshProviderStatusButton").addEventListener("click", () => {
+    const btn = el("refreshProviderStatusButton");
+    btn.disabled = true;
+    btn.textContent = "\u68C0\u6D4B\u4E2D\u2026";
+    void refreshProviderAvailability(PROVIDERS.map((provider) => provider.id)).finally(() => {
+      btn.disabled = false;
+      btn.textContent = "\u5237\u65B0\u72B6\u6001";
+    });
   });
   el("expertPresetButton").addEventListener("click", () => {
     renderExpertPresets();

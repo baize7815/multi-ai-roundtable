@@ -4,6 +4,7 @@ var PROVIDERS = [
     id: "doubao",
     label: "\u8C46\u5305",
     enabled: true,
+    category: "chat",
     homeUrl: "https://www.doubao.com/chat",
     urlPatterns: ["https://www.doubao.com/chat*", "https://www.doubao.com/*"],
     colorClass: "provider-doubao",
@@ -13,6 +14,7 @@ var PROVIDERS = [
     id: "deepseek",
     label: "DeepSeek",
     enabled: true,
+    category: "chat",
     homeUrl: "https://chat.deepseek.com/",
     urlPatterns: ["https://chat.deepseek.com/*"],
     colorClass: "provider-deepseek",
@@ -22,6 +24,7 @@ var PROVIDERS = [
     id: "kimi",
     label: "Kimi",
     enabled: true,
+    category: "chat",
     homeUrl: "https://www.kimi.com/",
     urlPatterns: ["https://www.kimi.com/*"],
     colorClass: "provider-kimi",
@@ -31,6 +34,7 @@ var PROVIDERS = [
     id: "qwen",
     label: "\u5343\u95EE",
     enabled: true,
+    category: "chat",
     homeUrl: "https://www.qianwen.com/",
     urlPatterns: ["https://www.qianwen.com/*"],
     colorClass: "provider-qwen",
@@ -40,8 +44,9 @@ var PROVIDERS = [
     id: "zhipu",
     label: "\u667A\u8C31\u6E05\u8A00",
     enabled: true,
-    homeUrl: "https://chatglm.cn/main/alltoolsdetail?lang=zh",
-    urlPatterns: ["https://chatglm.cn/*"],
+    category: "chat",
+    homeUrl: "https://chatglm.cn/",
+    urlPatterns: ["https://chatglm.cn/*", "https://original.chatglm.cn/*"],
     colorClass: "provider-zhipu",
     capabilities: { text: true, images: true, attachments: true, cancel: true }
   },
@@ -49,6 +54,7 @@ var PROVIDERS = [
     id: "gpt",
     label: "GPT",
     enabled: true,
+    category: "chat",
     homeUrl: "https://chatgpt.com/",
     urlPatterns: ["https://chatgpt.com/*"],
     colorClass: "provider-gpt",
@@ -58,6 +64,7 @@ var PROVIDERS = [
     id: "gemini",
     label: "Gemini",
     enabled: true,
+    category: "chat",
     homeUrl: "https://gemini.google.com/app",
     urlPatterns: ["https://gemini.google.com/*"],
     colorClass: "provider-gemini",
@@ -67,6 +74,7 @@ var PROVIDERS = [
     id: "grok",
     label: "Grok",
     enabled: true,
+    category: "chat",
     homeUrl: "https://grok.com/",
     urlPatterns: ["https://grok.com/*"],
     colorClass: "provider-grok",
@@ -76,6 +84,7 @@ var PROVIDERS = [
     id: "wenxin",
     label: "\u6587\u5FC3",
     enabled: true,
+    category: "chat",
     homeUrl: "https://wenxin.baidu.com/",
     urlPatterns: ["https://wenxin.baidu.com/*"],
     colorClass: "provider-wenxin",
@@ -83,14 +92,48 @@ var PROVIDERS = [
     capabilities: { text: true, images: false, attachments: false, cancel: true }
   },
   {
+    id: "yuanbao",
+    label: "\u5143\u5B9D",
+    enabled: true,
+    category: "chat",
+    homeUrl: "https://yuanbao.tencent.com/chat",
+    urlPatterns: ["https://yuanbao.tencent.com/*"],
+    colorClass: "provider-yuanbao",
+    iconFile: "yuanbao.png",
+    capabilities: { text: true, images: false, attachments: false, cancel: true }
+  },
+  {
     id: "minimax",
     label: "MiniMax",
     enabled: true,
+    category: "agent",
     homeUrl: "https://agent.minimax.cn/",
     urlPatterns: ["https://agent.minimax.cn/*"],
     colorClass: "provider-minimax",
     iconFile: "minimax.png",
     capabilities: { text: true, images: false, attachments: false, cancel: true }
+  },
+  {
+    id: "workbuddy",
+    label: "WorkBuddy",
+    enabled: true,
+    category: "agent",
+    homeUrl: "https://www.workbuddy.cn/app",
+    urlPatterns: ["https://www.workbuddy.cn/*", "https://workbuddy.cn/*"],
+    colorClass: "provider-workbuddy",
+    iconFile: "workbuddy.svg",
+    capabilities: { text: true, images: true, attachments: true, cancel: true }
+  },
+  {
+    id: "qwenwork",
+    label: "\u5343\u95EE\u529E\u516C",
+    enabled: true,
+    category: "agent",
+    homeUrl: "https://qwenwork.cn/app/",
+    urlPatterns: ["https://qwenwork.cn/*", "https://www.qwenwork.cn/*"],
+    colorClass: "provider-qwenwork",
+    iconFile: "qwenwork.svg",
+    capabilities: { text: true, images: true, attachments: true, cancel: true }
   }
 ];
 var providerById = Object.fromEntries(PROVIDERS.map((provider) => [provider.id, provider]));
@@ -159,8 +202,11 @@ var DEFAULT_STATE = {
     includeHuman: false,
     humanSeat: 0,
     maxQuestions: 8,
-    puzzleId: "random"
-  }
+    puzzleId: "ai_host",
+    aiPuzzleDifficulty: "medium"
+  },
+  archivedLeaderboardGames: [],
+  soupPuzzleHistory: []
 };
 function createConversationSession(mode) {
   const now = Date.now();
@@ -210,6 +256,10 @@ function migrateLegacy(legacy) {
     activeConversationIds: { qa: qa.id, roundtable: roundtable.id, expert: expert.id }
   };
 }
+function normalizeSoupSetup(stored) {
+  if (!stored) return structuredClone(DEFAULT_STATE.soupSetup);
+  return stored.puzzleId === "ai_host" || stored.puzzleId === "custom" ? stored : { ...stored, puzzleId: "ai_host" };
+}
 function normalizeLoadedState(stored) {
   const activeMode = stored.activeMode === "fog_council" ? "clocktower" : stored.activeMode ?? "qa";
   const legacyDisabledAcceleration = stored.settings?.replyAcceleration === false && !stored.settings?.replyAccelerationMode;
@@ -246,7 +296,9 @@ function normalizeLoadedState(stored) {
     undercoverSetup: stored.undercoverSetup ?? structuredClone(DEFAULT_STATE.undercoverSetup),
     soupGames: stored.soupGames ?? [],
     activeSoupGameId: stored.activeSoupGameId,
-    soupSetup: stored.soupSetup ?? structuredClone(DEFAULT_STATE.soupSetup)
+    soupSetup: normalizeSoupSetup(stored.soupSetup),
+    archivedLeaderboardGames: Array.isArray(stored.archivedLeaderboardGames) ? stored.archivedLeaderboardGames : [],
+    soupPuzzleHistory: Array.isArray(stored.soupPuzzleHistory) ? stored.soupPuzzleHistory : []
   };
 }
 async function loadState() {
@@ -385,6 +437,13 @@ function buildDebateInstruction(role2, round, totalRounds, firstSpeaker) {
   }
   return "\u4F60\u662F\u3010\u72EC\u7ACB\u88C1\u5224\u3011\uFF0C\u672C\u8F6E\u4E3A\u9636\u6BB5\u8BC4\u8BAE\u3002\u8BF7\u68B3\u7406\u6B63\u53CD\u53CC\u65B9\u7684\u6838\u5FC3\u5206\u6B67\u4E0E\u5F85\u9A8C\u8BC1\u5047\u8BBE\uFF0C\u5E76\u5411\u6B63\u53CD\u53CC\u65B9\u5404\u63D0\u51FA 1\u20132 \u4E2A\u4E0B\u4E00\u8F6E\u5FC5\u987B\u6B63\u9762\u56DE\u7B54\u7684\u5C16\u9510\u95EE\u9898\u3002";
 }
+var MAX_SEQUENTIAL_SINGLE_MSG_CHARS = 6500;
+var MAX_SEQUENTIAL_TOTAL_BODY_CHARS = 24e3;
+function trimSequentialText(text, maxChars) {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}
+\u2026[\u5185\u5BB9\u8FC7\u957F\u5DF2\u7CBE\u7B80]`;
+}
 function buildSequentialPrompt(session, provider) {
   const execution = session.execution;
   const round = (execution?.roundIndex ?? 0) + 1;
@@ -398,8 +457,17 @@ function buildSequentialPrompt(session, provider) {
     if (message.role === "assistant" && message.provider === provider && message.status === "completed" && !message.kind) lastOwnIndex = index;
   });
   const unseen = session.messages.slice(lastOwnIndex + 1).filter((message) => message.role === "user" || message.role === "assistant" && message.provider !== provider && message.status === "completed" && !message.kind);
-  const body = unseen.length ? unseen.map((message) => `\u3010${message.role === "user" ? "\u7528\u6237\u8BAE\u9898 / \u8865\u5145\u6307\u5BFC" : expertDisplayLabel(session, message.provider)}\u3011
-${message.text}`).join("\n\n") : "\u6682\u65E0\u65B0\u53D1\u8A00\uFF0C\u8BF7\u6839\u636E\u5DF2\u77E5\u8BAE\u9898\u8865\u5145\u6709\u4EF7\u503C\u7684\u89C2\u70B9\u3002";
+  let rawBody = unseen.length ? unseen.map((message) => {
+    const cap = message.role === "user" ? 1e4 : MAX_SEQUENTIAL_SINGLE_MSG_CHARS;
+    return `\u3010${message.role === "user" ? "\u7528\u6237\u8BAE\u9898 / \u8865\u5145\u6307\u5BFC" : expertDisplayLabel(session, message.provider)}\u3011
+${trimSequentialText(message.text, cap)}`;
+  }).join("\n\n") : "\u6682\u65E0\u65B0\u53D1\u8A00\uFF0C\u8BF7\u6839\u636E\u5DF2\u77E5\u8BAE\u9898\u8865\u5145\u6709\u4EF7\u503C\u7684\u89C2\u70B9\u3002";
+  if (rawBody.length > MAX_SEQUENTIAL_TOTAL_BODY_CHARS) {
+    rawBody = `\u2026[\u65E9\u671F\u53D1\u8A00\u5DF2\u81EA\u52A8\u6298\u53E0]
+
+${rawBody.slice(-MAX_SEQUENTIAL_TOTAL_BODY_CHARS)}`;
+  }
+  const body = rawBody;
   const first = lastOwnIndex < 0 && unseen.every((message) => message.role === "user");
   if (session.mode === "roundtable" && session.roundtableStyle === "debate") {
     const role2 = resolveDebateRole(session, provider, providers);
@@ -447,7 +515,7 @@ function touch(session) {
   session.updatedAt = Date.now();
 }
 function scrubSelfIdentity(text) {
-  return text.replace(/(?:我是|作为)\s*(?:豆包|DeepSeek|Kimi|通义千问|千问|智谱清言|ChatGLM|ChatGPT|GPT|Gemini|Grok|文心一言|文心|MiniMax)/gi, "\u672C\u6A21\u578B");
+  return text.replace(/(?:我是|作为|身为|由)\s*(?:豆包|DeepSeek|Kimi|通义千问|千问办公|千问|QwenWork|Qwen|智谱清言|ChatGLM|GLM|ChatGPT|GPT|Gemini|Grok|文心一言|文心|ERNIE|MiniMax|WorkBuddy|腾讯\s*WorkBuddy)/gi, "\u672C\u6A21\u578B").replace(/\b(?:I\s+am|I'm|As(?:\s+an?)?)\s+(?:ChatGPT|GPT-[0-9A-Za-z.-]+|DeepSeek(?:-[A-Za-z0-9.]+)?|Gemini(?:\s+[0-9A-Za-z.-]+)?|Grok(?:\s+[0-9A-Za-z.-]+)?|Kimi|Qwen[0-9A-Za-z.-]*|GLM-[0-9A-Za-z.-]+|MiniMax|WorkBuddy|QwenWork)\b/gi, "\u672C\u6A21\u578B");
 }
 function createBackgroundOrchestrator(bridge) {
   const dispatches = /* @__PURE__ */ new Map();
@@ -1144,7 +1212,7 @@ var LEGACY_WINDOW_KEY = "multiAiRoundtablePrivateGameWindowV1";
 var tail = Promise.resolve();
 var ACTIVE_WIDTH = 420;
 var ACTIVE_HEIGHT = 320;
-var EDGE_PEEK = 24;
+var EDGE_MARGIN = 24;
 function serial(run) {
   const task = tail.catch(() => void 0).then(run);
   tail = task.then(() => void 0, () => void 0);
@@ -1164,41 +1232,44 @@ async function ownedWindow() {
   if (anchor?.windowId !== current.windowId || (anchor.pendingUrl ?? anchor.url) !== anchorUrl()) return void 0;
   return chrome.windows.get(current.windowId).catch(() => void 0);
 }
-async function activeBounds() {
-  const reference = (await chrome.windows.getAll({ windowTypes: ["normal"] }).catch(() => [])).find((window2) => window2.focused);
-  const left = reference?.left;
-  const top = reference?.top;
-  const width = reference?.width;
-  const height = reference?.height;
-  if ([left, top, width, height].every((value) => typeof value === "number")) {
-    return {
-      left: left + width - EDGE_PEEK,
-      top: top + height - EDGE_PEEK,
-      width: ACTIVE_WIDTH,
-      height: ACTIVE_HEIGHT
-    };
+async function foregroundChromeWindow() {
+  return (await chrome.windows.getAll({ windowTypes: ["normal"] }).catch(() => [])).find((window2) => window2.focused);
+}
+async function returnForeground(gameWindowId, previous) {
+  if (previous?.id === void 0 || previous.id === gameWindowId) return;
+  const now = await foregroundChromeWindow();
+  if (now?.id === gameWindowId) await chrome.windows.update(previous.id, { focused: true }).catch(() => void 0);
+}
+async function initialBounds(excludeWindowId) {
+  let reference = await foregroundChromeWindow();
+  if (reference?.id === excludeWindowId) reference = void 0;
+  if (!reference) {
+    reference = await Promise.resolve(chrome.windows.getLastFocused?.({ windowTypes: ["normal"] })).catch(() => void 0);
+    if (reference?.id === excludeWindowId) reference = void 0;
+  }
+  const { left, top, state } = reference ?? {};
+  if (typeof left === "number" && typeof top === "number" && state !== "minimized") {
+    return { left: left + EDGE_MARGIN, top: top + EDGE_MARGIN, width: ACTIVE_WIDTH, height: ACTIVE_HEIGHT };
   }
   return { width: ACTIVE_WIDTH, height: ACTIVE_HEIGHT };
 }
 async function wakeWindow(windowId) {
-  let current = await chrome.windows.get(windowId);
-  if (current.state !== "normal") {
-    current = await chrome.windows.update(windowId, { state: "normal" });
+  const current = await chrome.windows.get(windowId);
+  const previous = await foregroundChromeWindow();
+  if (current.state === "minimized") {
+    if (previous?.id === void 0) return;
+    await chrome.windows.update(windowId, { state: "normal", focused: false }).catch(
+      () => chrome.windows.update(windowId, { state: "normal" })
+    );
+  } else if (current.state !== "normal") {
+    await chrome.windows.update(windowId, { state: "normal", focused: false }).catch(
+      () => chrome.windows.update(windowId, { state: "normal" })
+    );
   }
-  const bounds = await activeBounds();
-  const move = current.left !== bounds.left || current.top !== bounds.top || current.width !== bounds.width || current.height !== bounds.height;
-  if (move || current.focused) {
-    await chrome.windows.update(windowId, { ...move ? bounds : {}, focused: false }).catch(async () => {
-      if (current.focused) await chrome.windows.update(windowId, { focused: false });
-    });
-  }
+  await returnForeground(windowId, previous);
 }
-async function parkWindow(windowId, anchorTabId) {
+async function parkWindow(anchorTabId) {
   await chrome.tabs.update(anchorTabId, { active: true }).catch(() => void 0);
-  const current = await chrome.windows.get(windowId).catch(() => void 0);
-  if (current && current.state !== "minimized") {
-    await chrome.windows.update(windowId, { state: "minimized" }).catch(() => void 0);
-  }
 }
 async function ensureWindow() {
   let target = await ownedWindow();
@@ -1216,11 +1287,18 @@ async function ensureWindow() {
       if (anchor.id === void 0) throw new Error("\u65E0\u6CD5\u767B\u8BB0\u6E38\u620F\u540E\u53F0\u7A97\u53E3");
       await chrome.storage.local.set({ [WINDOW_KEY]: { windowId: target.id, anchorTabId: anchor.id } });
     } else {
-      target = await chrome.windows.create({ url: anchorUrl(), type: "normal", state: "minimized", focused: false });
+      const previous = await foregroundChromeWindow();
+      target = await chrome.windows.create({
+        url: anchorUrl(),
+        type: "normal",
+        ...await initialBounds(),
+        focused: false
+      });
       const anchor = target.tabs?.[0] ?? (target.id === void 0 ? void 0 : (await chrome.tabs.query({ windowId: target.id }))[0]);
       if (target.id === void 0 || anchor?.id === void 0) throw new Error("\u65E0\u6CD5\u521B\u5EFA\u6E38\u620F\u540E\u53F0\u7A97\u53E3");
       await chrome.storage.local.set({ [WINDOW_KEY]: { windowId: target.id, anchorTabId: anchor.id } });
       await chrome.storage.local.remove(TABS_KEY);
+      await returnForeground(target.id, previous);
     }
   }
   if (target.id === void 0) throw new Error("\u6E38\u620F\u540E\u53F0\u7A97\u53E3\u65E0\u6548");
@@ -1275,7 +1353,7 @@ function preparePrivateGamePage(tabId, provider, activate = true) {
     await chrome.tabs.update(tabId, { autoDiscardable: false, ...activate || tab.frozen ? { active: true } : {} });
   });
 }
-function pulsePrivateGamePage(tabId, provider, durationMs = 900) {
+function pulsePrivateGamePage(tabId, provider, durationMs = 220) {
   return serial(async () => {
     if (!await isPrivateGameTab(tabId, provider)) return false;
     const target = await ownedWindow();
@@ -1288,6 +1366,8 @@ function pulsePrivateGamePage(tabId, provider, durationMs = 900) {
     try {
       await wakeWindow(target.id);
       await chrome.tabs.update(tabId, { active: true, autoDiscardable: false });
+      const front = await foregroundChromeWindow();
+      if (front?.id !== focused.id && front?.id !== target.id) return false;
       await chrome.windows.update(target.id, { focused: true });
       await new Promise((resolve) => setTimeout(resolve, durationMs));
       return true;
@@ -1312,8 +1392,109 @@ function releaseInactivePrivateGamePages(keep) {
       await chrome.tabs.update(keepTab, { active: true, autoDiscardable: false }).catch(() => void 0);
       return;
     }
-    await parkWindow(target.id, currentRecord.anchorTabId);
+    await parkWindow(currentRecord.anchorTabId);
   });
+}
+var SETUP_GAME_GRACE_MS = 10 * 60 * 1e3;
+var LIVE_GAME_STATUSES = /* @__PURE__ */ new Set(["running", "waiting_human", "paused", "error"]);
+function classifyPrivateGameTabs(games, now = Date.now()) {
+  const liveTabs = /* @__PURE__ */ new Set();
+  const finishedTabs = /* @__PURE__ */ new Set();
+  let anyLive = false;
+  for (const game of games) {
+    const tabIds = Object.values(game.bindings ?? {}).map((binding) => binding.tabId);
+    const launching = game.status === "setup" && now - (game.updatedAt ?? game.createdAt ?? 0) < SETUP_GAME_GRACE_MS;
+    const live = launching || LIVE_GAME_STATUSES.has(game.status) && tabIds.length > 0;
+    if (live) anyLive = true;
+    for (const tabId of tabIds) (live ? liveTabs : finishedTabs).add(tabId);
+  }
+  return { liveTabs, finishedTabs, anyLive };
+}
+function closeFinishedPrivateGamePages(usage) {
+  return serial(async () => {
+    const target = await ownedWindow();
+    const currentRecord = await record();
+    if (!target?.id || !currentRecord) return;
+    const owned = (await chrome.tabs.query({ windowId: target.id })).map((tab) => tab.id).filter((tabId) => tabId !== void 0 && tabId !== currentRecord.anchorTabId);
+    const doomed = owned.filter((tabId) => usage.finishedTabs.has(tabId) && !usage.liveTabs.has(tabId));
+    if (doomed.length) await chrome.tabs.remove(doomed).catch(() => void 0);
+    if (usage.anyLive || owned.length > doomed.length) return;
+    await chrome.windows.remove(target.id);
+    await chrome.storage.local.remove([WINDOW_KEY, TABS_KEY]);
+  });
+}
+
+// src/shared/leaderboard.ts
+var MAX_ARCHIVED_LEADERBOARD_GAMES = 2e3;
+function extractArchivedLeaderboardGame(gameType, game) {
+  if (game.status !== "ended" || !game.winner) return void 0;
+  const participants = [];
+  if (gameType === "werewolf") {
+    const ww = game;
+    for (const player of ww.players) {
+      if (player.controller !== "ai" || !player.providerId) continue;
+      participants.push({
+        provider: player.providerId,
+        won: player.faction === ww.winner,
+        isDeception: player.faction === "wolf",
+        countSurvival: true,
+        survived: player.lifeState === "alive"
+      });
+    }
+  } else if (gameType === "clocktower") {
+    const ct = game;
+    for (const player of ct.players) {
+      if (player.controller !== "ai" || !player.providerId) continue;
+      participants.push({
+        provider: player.providerId,
+        won: player.alignment === ct.winner,
+        isDeception: player.alignment === "evil",
+        countSurvival: true,
+        survived: player.alive
+      });
+    }
+  } else if (gameType === "undercover") {
+    const uc = game;
+    for (const player of uc.players) {
+      if (player.controller !== "ai" || !player.providerId) continue;
+      participants.push({
+        provider: player.providerId,
+        won: player.role === uc.winner,
+        isDeception: player.role === "undercover",
+        countSurvival: true,
+        survived: player.alive
+      });
+    }
+  } else if (gameType === "soup") {
+    const sp = game;
+    for (const participant of sp.participants) {
+      if (participant.controller !== "ai" || !participant.providerId) continue;
+      const isHost = participant.role === "host";
+      participants.push({
+        provider: participant.providerId,
+        won: isHost && sp.winner === "host" || !isHost && sp.winner === "detectives",
+        isDeception: isHost,
+        countSurvival: false,
+        survived: false
+      });
+    }
+  }
+  return {
+    gameId: game.id,
+    gameType,
+    endedAt: game.endedAt ?? game.updatedAt ?? Date.now(),
+    participants
+  };
+}
+function archiveGameForLeaderboard(state, gameType, game) {
+  const archived = extractArchivedLeaderboardGame(gameType, game);
+  if (!archived) return;
+  state.archivedLeaderboardGames ??= [];
+  if (state.archivedLeaderboardGames.some((item) => item.gameId === archived.gameId)) return;
+  state.archivedLeaderboardGames.push(archived);
+  if (state.archivedLeaderboardGames.length > MAX_ARCHIVED_LEADERBOARD_GAMES) {
+    state.archivedLeaderboardGames = state.archivedLeaderboardGames.slice(-MAX_ARCHIVED_LEADERBOARD_GAMES);
+  }
 }
 
 // src/game/werewolf/actions.ts
@@ -1707,6 +1888,8 @@ ${machineActionInstruction(game, seat, kind, expectedActions, allowedTargets)}` 
 
 // src/background/werewolf-engine.ts
 var advanceTails = /* @__PURE__ */ new Map();
+var MAX_PARALLEL_DAY_VOTES = 4;
+var MAX_PARALLEL_SETUP_BINDINGS = 3;
 function id2(prefix) {
   return `${prefix}-${crypto.randomUUID()}`;
 }
@@ -1895,7 +2078,8 @@ function prepareTurn(game, spec, parallel = false) {
 }
 function nextStep(game) {
   if (game.status !== "running") return { waiting: true };
-  if (game.pendingTurn || game.pendingParallelTurns?.length || game.pendingHumanAction && !(game.status === "running" && game.pendingHumanAction.kind === "vote")) {
+  const isParallelVotePhase = game.phase === "day_vote" || game.phase === "day_tiebreak_vote";
+  if (game.pendingTurn || !isParallelVotePhase && game.pendingParallelTurns?.length || isParallelVotePhase && (game.pendingParallelTurns?.length ?? 0) >= MAX_PARALLEL_DAY_VOTES || game.pendingHumanAction && !(game.status === "running" && game.pendingHumanAction.kind === "vote")) {
     return { waiting: true };
   }
   const prepare = (spec) => {
@@ -2041,74 +2225,59 @@ function nextStep(game) {
       enterPhase(game, "day_vote", alive());
       return { changed: true };
     }
-    case "day_vote": {
-      const unvoted = game.cursor.queue.filter((seat) => !hasPhaseVoteAction(game, seat));
-      const humanSeat = unvoted.find((seat) => playerBySeat(game, seat)?.controller === "human");
-      if (humanSeat && !game.pendingHumanAction) {
-        const allowedTargets = alive().filter((target) => target !== humanSeat);
-        prepareTurn(game, {
-          seat: humanSeat,
-          kind: "vote",
-          expectedActions: allowedTargets.length ? ["vote"] : ["pass"],
-          allowedTargets
-        }, true);
-        return { changed: true };
-      }
-      const remaining = unvoted.filter((seat) => seat !== game.pendingHumanAction?.seat);
-      if (remaining.length) {
-        const seat = remaining[0];
-        const allowedTargets = alive().filter((target) => target !== seat);
-        const result2 = prepareTurn(game, {
-          seat,
-          kind: "vote",
-          expectedActions: allowedTargets.length ? ["vote"] : ["pass"],
-          allowedTargets
-        });
-        return result2.type === "ai" ? { dispatch: result2.pending, changed: true } : { waiting: true, changed: true };
-      }
-      if (game.pendingHumanAction) return { waiting: true };
-      const result = uniqueHighestTarget(game.dayState.votes);
-      addGameEvent(game, "vote_result", `\u767D\u5929\u6295\u7968\uFF1A${tallyText(game.dayState.votes)}\u3002${result.target ? `${result.target}\u53F7\u6700\u9AD8\u7968\u3002` : result.tied.length ? `\u5E73\u7968\uFF1A${result.tied.join("\u3001")}\u53F7\u3002` : "\u65E0\u4EBA\u5F62\u6210\u6709\u6548\u7968\u3002"}`, { type: "public" }, void 0, { day: game.day });
-      if (result.target) {
-        game.dayState.exiledSeat = result.target;
-        enterPhase(game, "exile_resolution");
-      } else if (result.tied.length) {
-        game.dayState.runoffCandidates = result.tied;
-        game.dayState.runoffVotes = {};
-        enterPhase(game, "day_tiebreak_vote", alive());
-        game.cursor.runoffCandidates = result.tied;
-      } else {
-        game.dayState.exiledSeat = void 0;
-        enterPhase(game, "exile_resolution");
-      }
-      return { changed: true };
-    }
+    case "day_vote":
     case "day_tiebreak_vote": {
+      const isRunoff = game.phase === "day_tiebreak_vote";
       const unvoted = game.cursor.queue.filter((seat) => !hasPhaseVoteAction(game, seat));
+      let humanPrepared = false;
       const humanSeat = unvoted.find((seat) => playerBySeat(game, seat)?.controller === "human");
       if (humanSeat && !game.pendingHumanAction) {
-        const allowedTargets = (game.cursor.runoffCandidates ?? []).filter((target) => target !== humanSeat);
+        const allowedTargets = isRunoff ? (game.cursor.runoffCandidates ?? []).filter((target) => target !== humanSeat) : alive().filter((target) => target !== humanSeat);
         prepareTurn(game, {
           seat: humanSeat,
           kind: "vote",
           expectedActions: allowedTargets.length ? ["vote"] : ["pass"],
           allowedTargets
         }, true);
-        return { changed: true };
+        humanPrepared = true;
       }
-      const remaining = unvoted.filter((seat) => seat !== game.pendingHumanAction?.seat);
-      if (remaining.length) {
-        const seat = remaining[0];
-        const allowedTargets = (game.cursor.runoffCandidates ?? []).filter((target) => target !== seat);
+      const inFlightSeats = new Set(allPendingTurns(game).map((turn) => turn.seat));
+      const candidates = unvoted.filter((seat) => seat !== game.pendingHumanAction?.seat && !inFlightSeats.has(seat));
+      const availableSlots = Math.max(0, MAX_PARALLEL_DAY_VOTES - (game.pendingParallelTurns?.length ?? 0));
+      const batch = [];
+      for (const seat of candidates.slice(0, availableSlots)) {
+        const allowedTargets = isRunoff ? (game.cursor.runoffCandidates ?? []).filter((target) => target !== seat) : alive().filter((target) => target !== seat);
         const result2 = prepareTurn(game, {
           seat,
           kind: "vote",
           expectedActions: allowedTargets.length ? ["vote"] : ["pass"],
           allowedTargets
-        });
-        return result2.type === "ai" ? { dispatch: result2.pending, changed: true } : { waiting: true, changed: true };
+        }, true);
+        if (result2.type === "ai") batch.push(structuredClone(result2.pending));
       }
-      if (game.pendingHumanAction) return { waiting: true };
+      if (batch.length) {
+        return { dispatchMany: batch, changed: true };
+      }
+      if (allPendingTurns(game).length > 0 || game.pendingHumanAction) {
+        return { waiting: true, changed: humanPrepared };
+      }
+      if (!isRunoff) {
+        const result2 = uniqueHighestTarget(game.dayState.votes);
+        addGameEvent(game, "vote_result", `\u767D\u5929\u6295\u7968\uFF1A${tallyText(game.dayState.votes)}\u3002${result2.target ? `${result2.target}\u53F7\u6700\u9AD8\u7968\u3002` : result2.tied.length ? `\u5E73\u7968\uFF1A${result2.tied.join("\u3001")}\u53F7\u3002` : "\u65E0\u4EBA\u5F62\u6210\u6709\u6548\u7968\u3002"}`, { type: "public" }, void 0, { day: game.day });
+        if (result2.target) {
+          game.dayState.exiledSeat = result2.target;
+          enterPhase(game, "exile_resolution");
+        } else if (result2.tied.length) {
+          game.dayState.runoffCandidates = result2.tied;
+          game.dayState.runoffVotes = {};
+          enterPhase(game, "day_tiebreak_vote", alive());
+          game.cursor.runoffCandidates = result2.tied;
+        } else {
+          game.dayState.exiledSeat = void 0;
+          enterPhase(game, "exile_resolution");
+        }
+        return { changed: true };
+      }
       const result = uniqueHighestTarget(game.dayState.runoffVotes);
       game.dayState.exiledSeat = result.target;
       addGameEvent(game, "vote_result", `\u5E73\u7968\u91CD\u6295\uFF1A${tallyText(game.dayState.runoffVotes)}\u3002${result.target ? `${result.target}\u53F7\u88AB\u653E\u9010\u3002` : "\u4ECD\u7136\u5E73\u7968\uFF0C\u672C\u65E5\u65E0\u4EBA\u88AB\u653E\u9010\u3002"}`, { type: "public" }, void 0, { day: game.day, runoff: true });
@@ -2174,10 +2343,30 @@ function createWerewolfEngine(bridge) {
     const game = gameById(snapshot, gameId);
     const aiPlayers = game.players.filter((player) => player.controller === "ai" && player.providerId);
     const created = [];
-    for (const player of aiPlayers) {
-      const old = game.bindings[player.id];
-      const binding = await bridge.createFreshConversation(player.providerId, old?.tabId);
-      created.push([player.id, { provider: player.providerId, tabId: binding.tabId, conversationUrl: binding.conversationUrl }]);
+    const freshTabIds = [];
+    let nextIndex = 0;
+    let firstError;
+    const workerCount = Math.min(MAX_PARALLEL_SETUP_BINDINGS, aiPlayers.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (nextIndex < aiPlayers.length && !firstError) {
+        const player = aiPlayers[nextIndex++];
+        if (!player?.providerId) continue;
+        const old = game.bindings[player.id];
+        try {
+          const binding = await bridge.createFreshConversation(player.providerId, old?.tabId);
+          if (binding.tabId !== old?.tabId) freshTabIds.push(binding.tabId);
+          created.push([player.id, { provider: player.providerId, tabId: binding.tabId, conversationUrl: binding.conversationUrl }]);
+        } catch (error) {
+          firstError ??= error;
+          break;
+        }
+      }
+    }));
+    if (firstError) {
+      if (typeof bridge.closeTab === "function" && freshTabIds.length) {
+        await Promise.allSettled(freshTabIds.map((tabId) => bridge.closeTab(tabId)));
+      }
+      throw firstError;
     }
     await mutatePersistedState((state) => {
       const current = gameById(state, gameId);
@@ -2220,8 +2409,8 @@ function createWerewolfEngine(bridge) {
     if (game.status !== "running" || !findPendingTurn(game, pending.operationId)) return;
     const player = game.players.find((item) => item.id === pending.playerId);
     const binding = game.bindings[pending.playerId];
-    if (!player?.providerId || !binding) throw new Error("\u72FC\u4EBA\u6740\u73A9\u5BB6\u7F51\u9875\u4F1A\u8BDD\u5C1A\u672A\u7ED1\u5B9A");
     try {
+      if (!player?.providerId || !binding) throw new Error("\u72FC\u4EBA\u6740\u73A9\u5BB6\u7F51\u9875\u4F1A\u8BDD\u5C1A\u672A\u7ED1\u5B9A");
       const actual = await bridge.send(player.providerId, pending.operationId, { text: pending.prompt, attachments: [] }, binding.tabId, binding.conversationUrl);
       await mutatePersistedState((next) => {
         const current = gameById(next, gameId);
@@ -2241,6 +2430,7 @@ function createWerewolfEngine(bridge) {
         removePendingTurn(current, pending.operationId);
         if (pending.kind === "vote") {
           applyMachineAction(current, pending, { displayText: "", actionType: "pass" });
+          addGameEvent(current, "notice", `${pending.seat}\u53F7\u54CD\u5E94\u5F02\u5E38\uFF0C\u672C\u8F6E\u6295\u7968\u6309\u5F03\u7968\u5904\u7406\u3002`, { type: "public" }, pending.seat, { day: current.day });
           finishNormalTurn(current, pending);
           continueVoting = true;
           current.updatedAt = Date.now();
@@ -2258,7 +2448,9 @@ function createWerewolfEngine(bridge) {
     const prepared = await mutatePersistedState((state) => {
       const game = gameById(state, gameId);
       if (game.status !== "running" || game.phaseId !== previous.phaseId) return void 0;
-      if (game.pendingTurn) return void 0;
+      const isParallelVote = previous.kind === "vote" && (game.phase === "day_vote" || game.phase === "day_tiebreak_vote");
+      if (!isParallelVote && game.pendingTurn) return void 0;
+      if (isParallelVote && (hasPhaseVoteAction(game, previous.seat) || allPendingTurns(game).some((t) => t.seat === previous.seat))) return void 0;
       const result = prepareTurn(game, {
         seat: previous.seat,
         kind: previous.kind,
@@ -2266,7 +2458,7 @@ function createWerewolfEngine(bridge) {
         allowedTargets: previous.allowedTargets,
         retryCount: previous.retryCount + 1,
         correction: error
-      });
+      }, isParallelVote);
       return result.type === "ai" ? structuredClone(result.pending) : void 0;
     });
     notifyGameChanged(gameId);
@@ -2276,10 +2468,11 @@ function createWerewolfEngine(bridge) {
     for (let guard = 0; guard < 200; guard += 1) {
       const step = await mutatePersistedState((state) => {
         const game = gameById(state, gameId);
-        const before = `${game.status}|${game.phase}|${game.phaseId}|${game.cursor.index}|${game.cursor.round}|${game.pendingTurn?.operationId ?? ""}|${game.pendingHumanAction?.turnId ?? ""}`;
+        const parallelKey = (g) => (g.pendingParallelTurns ?? []).map((t) => t.operationId).join(",");
+        const before = `${game.status}|${game.phase}|${game.phaseId}|${game.cursor.index}|${game.cursor.round}|${game.pendingTurn?.operationId ?? ""}|${parallelKey(game)}|${game.pendingHumanAction?.turnId ?? ""}`;
         const result = nextStep(game);
         if (result.changed) game.updatedAt = Date.now();
-        const after = `${game.status}|${game.phase}|${game.phaseId}|${game.cursor.index}|${game.cursor.round}|${game.pendingTurn?.operationId ?? ""}|${game.pendingHumanAction?.turnId ?? ""}`;
+        const after = `${game.status}|${game.phase}|${game.phaseId}|${game.cursor.index}|${game.cursor.round}|${game.pendingTurn?.operationId ?? ""}|${parallelKey(game)}|${game.pendingHumanAction?.turnId ?? ""}`;
         return { result, changed: before !== after || Boolean(result.changed) };
       });
       if (step.changed) notifyGameChanged(gameId);
@@ -2376,6 +2569,7 @@ function createWerewolfEngine(bridge) {
         removePendingTurn(current, pending.operationId);
         if (pending.kind === "vote") {
           applyMachineAction(current, pending, { displayText: "", actionType: "pass" });
+          addGameEvent(current, "notice", `${pending.seat}\u53F7\u54CD\u5E94\u5F02\u5E38\uFF0C\u672C\u8F6E\u6295\u7968\u6309\u5F03\u7968\u5904\u7406\u3002`, { type: "public" }, pending.seat, { day: current.day });
           finishNormalTurn(current, pending);
           continueVoting = true;
           current.updatedAt = Date.now();
@@ -2470,6 +2664,7 @@ function createWerewolfEngine(bridge) {
     const tabIds = await mutatePersistedState((state) => {
       const game = gameById(state, gameId);
       if (game.status === "running" || game.status === "waiting_human" || game.pendingTurn || game.pendingParallelTurns?.length) throw new Error("\u8BF7\u5148\u4E2D\u65AD\u6B63\u5728\u8FD0\u884C\u7684\u72FC\u4EBA\u6740\u5BF9\u5C40");
+      archiveGameForLeaderboard(state, "werewolf", game);
       const tabs = [...new Set(Object.values(game.bindings).map((binding) => binding.tabId))];
       state.werewolfGames = state.werewolfGames.filter((item) => item.id !== gameId);
       if (state.activeWerewolfGameId === gameId) state.activeWerewolfGameId = state.werewolfGames.at(-1)?.id;
@@ -4135,6 +4330,7 @@ function createClocktowerEngine(bridge) {
     const tabIds = await mutatePersistedState((state) => {
       const game = gameById2(state, gameId);
       if (game.status === "running" || game.status === "waiting_human" || game.pendingTurn) throw new Error("\u8BF7\u5148\u4E2D\u65AD\u6B63\u5728\u8FD0\u884C\u7684\u8FF7\u96FE\u8BAE\u4F1A\u5BF9\u5C40");
+      archiveGameForLeaderboard(state, "clocktower", game);
       const tabs = [...new Set(Object.values(game.bindings).map((binding) => binding.tabId))];
       state.clocktowerGames = state.clocktowerGames.filter((item) => item.id !== gameId);
       if (state.activeClocktowerGameId === gameId) state.activeClocktowerGameId = void 0;
@@ -4891,6 +5087,7 @@ function createUndercoverEngine(bridge) {
     const tabs = await mutatePersistedState((state) => {
       const game = gameById3(state, gameId);
       if (game.status === "running" || game.status === "waiting_human" || game.pendingTurn) throw new Error("\u8BF7\u5148\u4E2D\u65AD\u6B63\u5728\u8FD0\u884C\u7684\u8C01\u662F\u5367\u5E95\u5BF9\u5C40");
+      archiveGameForLeaderboard(state, "undercover", game);
       const ids = [...new Set(Object.values(game.bindings).map((b) => b.tabId))];
       state.undercoverGames = state.undercoverGames.filter((item) => item.id !== gameId);
       if (state.activeUndercoverGameId === gameId) state.activeUndercoverGameId = void 0;
@@ -5039,8 +5236,193 @@ var BUILTIN_SOUP_PUZZLES = [
     surface: "\u6D77\u96BE\u83B7\u6551\u534A\u5E74\u540E\uFF0C\u8239\u5458\u5C0F\u9648\u5728\u4E00\u5BB6\u9AD8\u7EA7\u6D77\u9C9C\u9910\u5385\u5403\u5230\u4E00\u9053\u62DB\u724C\u201C\u6D77\u9E25\u8089\u6C64\u201D\uFF0C\u521A\u5C1D\u4E86\u4E00\u53E3\uFF0C\u4ED6\u7A81\u7136\u8138\u8272\u60E8\u767D\u51B2\u51FA\u9910\u5385\u5927\u54ED\u3002\u4E3A\u4EC0\u4E48\uFF1F",
     truth: "\u534A\u5E74\u524D\u6D77\u96BE\u6F02\u6D41\u5728\u6551\u751F\u8247\u4E0A\u65AD\u7CAE\u65F6\uFF0C\u4E00\u4F4D\u865A\u5F31\u7684\u540C\u4F34\u5728\u591C\u91CC\u9012\u7ED9\u4ED6\u4E00\u7897\u8089\u6C64\uFF0C\u9A97\u4ED6\u8BF4\u81EA\u5DF1\u6293\u5230\u4E86\u4E00\u53EA\u6D77\u9E25\u7096\u4E86\u6C64\u8BA9\u4ED6\u6D3B\u4E0B\u53BB\uFF0C\u968F\u540E\u90A3\u4F4D\u540C\u4F34\u4FBF\u56E0\u4F24\u91CD\u53BB\u4E16\u4E86\u3002\u5982\u4ECA\u5C0F\u9648\u7B2C\u4E00\u6B21\u5403\u5230\u771F\u6B63\u7684\u6D77\u9E25\u8089\uFF0C\u53D1\u73B0\u5473\u9053\u4E0E\u5F53\u5E74\u5B8C\u5168\u4E0D\u540C\uFF0C\u8FD9\u624D\u610F\u8BC6\u5230\u5F53\u5E74\u540C\u4F34\u662F\u7528\u81EA\u5DF1\u7684\u8840\u8089\u6551\u6D3B\u4E86\u4ED6\u3002",
     keyClues: ["\u6D77\u96BE\u6F02\u6D41\u65AD\u7CAE\u65F6\u540C\u4F34\u66FE\u7ED9\u4ED6\u5403\u6240\u8C13\u7684\u6D77\u9E25\u8089", "\u5982\u4ECA\u5403\u5230\u771F\u6D77\u9E25\u8089\u53D1\u73B0\u5473\u9053\u5B8C\u5168\u4E0D\u540C", "\u610F\u8BC6\u5230\u5F53\u5E74\u540C\u4F34\u727A\u7272\u81EA\u5DF1\u6551\u4E86\u4ED6"]
+  },
+  {
+    id: "soup-11",
+    title: "\u5D2D\u65B0\u7684\u5DE6\u811A\u978B",
+    difficulty: "medium",
+    surface: "\u767B\u5C71\u8005\u8D70\u5230\u65E0\u4EBA\u7684\u96EA\u5C71\u57AD\u53E3\uFF0C\u6361\u5230\u4E00\u53EA\u5D2D\u65B0\u7684\u5DE6\u811A\u767B\u5C71\u978B\u3002\u4ED6\u6CA1\u6709\u628A\u5B83\u6536\u8D77\u6765\uFF0C\u53CD\u800C\u7ACB\u523B\u505C\u4E0B\u811A\u6B65\uFF0C\u4E00\u8FB9\u56DB\u5904\u547C\u558A\uFF0C\u4E00\u8FB9\u62E8\u901A\u4E86\u6551\u63F4\u7535\u8BDD\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u978B\u91CC\u7684\u6696\u8D34\u8FD8\u5728\u53D1\u70ED\uFF0C\u8BF4\u660E\u4E3B\u4EBA\u521A\u79BB\u5F00\u4E0D\u4E45\u3002\u96F6\u4E0B\u51E0\u5341\u5EA6\u7684\u57AD\u53E3\u91CC\uFF0C\u6CA1\u6709\u4EBA\u4F1A\u4E3B\u52A8\u4E22\u4E0B\u978B\u5B50\u2014\u2014\u4E25\u91CD\u5931\u6E29\u7684\u4EBA\u5728\u610F\u8BC6\u6A21\u7CCA\u65F6\u4F1A\u51FA\u73B0\u201C\u53CD\u5E38\u8131\u8863\u201D\uFF0C\u53CD\u800C\u89C9\u5F97\u71E5\u70ED\u800C\u8131\u6389\u8863\u7269\u548C\u978B\u3002\u767B\u5C71\u8005\u636E\u6B64\u5224\u65AD\u4E3B\u4EBA\u5C31\u5728\u9644\u8FD1\u3001\u795E\u5FD7\u4E0D\u6E05\u3001\u968F\u65F6\u53EF\u80FD\u51BB\u6B7B\uFF0C\u6240\u4EE5\u4E00\u8FB9\u547C\u558A\u641C\u5BFB\uFF0C\u4E00\u8FB9\u547C\u53EB\u6551\u63F4\u3002",
+    keyClues: ["\u978B\u91CC\u7684\u6696\u8D34\u4ECD\u5728\u53D1\u70ED\uFF0C\u4E3B\u4EBA\u521A\u79BB\u5F00\u4E0D\u4E45", "\u6781\u5BD2\u4E2D\u8131\u978B\u662F\u4E25\u91CD\u5931\u6E29\u7684\u201C\u53CD\u5E38\u8131\u8863\u201D", "\u4E3B\u4EBA\u5C31\u5728\u9644\u8FD1\u4E14\u9047\u9669\uFF0C\u9700\u8981\u6551\u63F4"]
+  },
+  {
+    id: "soup-12",
+    title: "\u957F\u9E23\u4E4B\u540E",
+    difficulty: "medium",
+    surface: "\u665A\u9AD8\u5CF0\uFF0C\u5C0F\u9547\u9762\u9986\u91CC\u5750\u6EE1\u4E86\u5BA2\u4EBA\u3002\u8001\u677F\u542C\u5230\u8FDC\u5904\u4F20\u6765\u4E00\u58F0\u957F\u957F\u7684\u6C7D\u7B1B\u58F0\uFF0C\u7ACB\u523B\u7184\u706B\u5173\u5E97\uFF0C\u5411\u5BA2\u4EBA\u97A0\u8EAC\u81F4\u6B49\u540E\u51B2\u51FA\u95E8\u53BB\uFF1B\u9694\u58C1\u7406\u53D1\u5E97\u7684\u5E08\u5085\u4E5F\u6254\u4E0B\u526A\u4E86\u4E00\u534A\u7684\u5934\u53D1\u8DDF\u7740\u8DD1\u4E86\u3002\u6CA1\u6709\u4E00\u4E2A\u5BA2\u4EBA\u62B1\u6028\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5C0F\u9547\u7684\u6D88\u9632\u961F\u662F\u5FD7\u613F\u5236\uFF0C\u9762\u9986\u8001\u677F\u548C\u7406\u53D1\u5E08\u90FD\u662F\u5FD7\u613F\u6D88\u9632\u961F\u5458\u3002\u6C7D\u7B1B\u957F\u9E23\u662F\u706B\u8B66\u4FE1\u53F7\uFF0C\u542C\u5230\u540E\u6240\u6709\u961F\u5458\u5FC5\u987B\u7ACB\u523B\u8D76\u5F80\u6D88\u9632\u7AD9\u96C6\u5408\u51FA\u52A8\u3002\u5BA2\u4EBA\u4EEC\u90FD\u77E5\u9053\u8FD9\u4E00\u70B9\uFF0C\u6240\u4EE5\u975E\u4F46\u4E0D\u62B1\u6028\uFF0C\u8FD8\u4E3B\u52A8\u5E2E\u5FD9\u6536\u62FE\u3002",
+    keyClues: ["\u4E24\u4EBA\u662F\u5FD7\u613F\u6D88\u9632\u961F\u5458", "\u6C7D\u7B1B\u957F\u9E23\u662F\u706B\u8B66\u96C6\u5408\u4FE1\u53F7", "\u5BA2\u4EBA\u7406\u89E3\u5E76\u652F\u6301\u4ED6\u4EEC\u79BB\u5F00"]
+  },
+  {
+    id: "soup-13",
+    title: "\u504F\u54B8\u7684\u751F\u65E5\u9762",
+    difficulty: "medium",
+    surface: "\u6BCD\u4EB2\u5728\u513F\u5B50\u7684\u751F\u65E5\u957F\u5BFF\u9762\u91CC\u653E\u4E86\u5F88\u591A\u76D0\u3002\u513F\u5B50\u5403\u4E86\u4E00\u53E3\uFF0C\u773C\u6CEA\u7ACB\u523B\u6389\u4E86\u4E0B\u6765\uFF0C\u6BCD\u4EB2\u4E5F\u5728\u65C1\u8FB9\u7B11\u7740\u62B9\u773C\u6CEA\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u513F\u5B50\u524D\u4E0D\u4E45\u505A\u4E86\u5934\u90E8\u624B\u672F\uFF0C\u672F\u540E\u4E00\u76F4\u5931\u53BB\u5473\u89C9\uFF0C\u5403\u4EC0\u4E48\u90FD\u50CF\u56BC\u8721\u3002\u533B\u751F\u8BF4\u5473\u89C9\u4E00\u65E6\u6062\u590D\uFF0C\u5C31\u610F\u5473\u7740\u795E\u7ECF\u5728\u5EB7\u590D\u3002\u6BCD\u4EB2\u8FD9\u7897\u9762\u91CC\u6545\u610F\u653E\u4E86\u5F88\u591A\u76D0\uFF0C\u60F3\u8BD5\u8BD5\u4ED6\u6709\u6CA1\u6709\u6062\u590D\u3002\u513F\u5B50\u5C1D\u51FA\u4E86\u54B8\u5473\uFF0C\u8FD9\u662F\u4ED6\u4E24\u4E2A\u6708\u6765\u7B2C\u4E00\u6B21\u5C1D\u5230\u5473\u9053\uFF0C\u6BCD\u5B50\u4FE9\u559C\u6781\u800C\u6CE3\u3002",
+    keyClues: ["\u513F\u5B50\u672F\u540E\u5931\u53BB\u5473\u89C9", "\u6BCD\u4EB2\u6545\u610F\u591A\u653E\u76D0\u6765\u6D4B\u8BD5", "\u5C1D\u51FA\u54B8\u5473\u610F\u5473\u7740\u6B63\u5728\u5EB7\u590D"]
+  },
+  {
+    id: "soup-14",
+    title: "\u51C9\u6389\u7684\u5916\u5356",
+    difficulty: "medium",
+    surface: "\u5916\u5356\u5458\u628A\u9910\u9001\u5230\u65F6\u8FDF\u5230\u4E86\u4E8C\u5341\u591A\u5206\u949F\uFF0C\u9910\u4E5F\u51C9\u4E86\u3002\u4E0B\u5355\u7684\u4EBA\u77E5\u9053\u540E\u975E\u4F46\u6CA1\u6709\u6295\u8BC9\uFF0C\u8FD8\u7ED9\u4E86\u5916\u5356\u5458\u4E94\u661F\u597D\u8BC4\u548C\u4E00\u5927\u7B14\u5C0F\u8D39\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u4E0B\u5355\u7684\u4EBA\u5728\u5916\u5730\uFF0C\u66FF\u72EC\u5C45\u7684\u8001\u7236\u4EB2\u70B9\u4E86\u8FD9\u4EFD\u5916\u5356\u3002\u5916\u5356\u5458\u5230\u697C\u4E0B\u9001\u9910\u65F6\u53D1\u73B0\u8001\u4EBA\u5012\u5728\u5355\u5143\u95E8\u53E3\uFF0C\u7ACB\u523B\u62E8\u6253120\u5E76\u966A\u7740\u8001\u4EBA\u7B49\u6551\u62A4\u8F66\uFF0C\u6240\u4EE5\u8FDF\u5230\u3002\u8001\u4EBA\u88AB\u53CA\u65F6\u9001\u533B\u8131\u9669\uFF0C\u4E0B\u5355\u7684\u4EBA\u5F97\u77E5\u540E\u4E07\u5206\u611F\u6FC0\u3002",
+    keyClues: ["\u4E0B\u5355\u4EBA\u4E0D\u5728\u73B0\u573A\uFF0C\u662F\u66FF\u522B\u4EBA\u70B9\u9910", "\u5916\u5356\u5458\u53D1\u73B0\u6536\u9910\u7684\u8001\u4EBA\u6655\u5012\uFF0C\u5148\u6551\u4EBA", "\u8FDF\u5230\u662F\u56E0\u4E3A\u7B49\u6551\u62A4\u8F66"]
+  },
+  {
+    id: "soup-15",
+    title: "\u7559\u7ED9\u8FDC\u65B9\u7684\u5EA7\u4F4D",
+    difficulty: "medium",
+    surface: "\u4E00\u67B6\u6EE1\u5458\u7684\u822A\u73ED\u4E0A\uFF0C\u53EA\u6709\u4E00\u4E2A\u9760\u7A97\u7684\u5EA7\u4F4D\u59CB\u7EC8\u7A7A\u7740\uFF0C\u5EA7\u4F4D\u4E0A\u7CFB\u7740\u5B89\u5168\u5E26\uFF0C\u653E\u7740\u4E00\u53EA\u65E7\u73A9\u5177\u718A\u3002\u4E58\u52A1\u957F\u8BF7\u5468\u56F4\u4E58\u5BA2\u4E0D\u8981\u632A\u52A8\u5B83\uFF0C\u6CA1\u6709\u4E00\u4F4D\u4E58\u5BA2\u62B1\u6028\uFF0C\u6709\u4EBA\u8FD8\u9ED8\u9ED8\u7EA2\u4E86\u773C\u7736\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u4E00\u4F4D\u6BCD\u4EB2\u5E26\u7740\u5E74\u5E7C\u513F\u5B50\u7684\u9AA8\u7070\u56DE\u5BB6\u4E61\u5B89\u846C\uFF0C\u5979\u4E3A\u5B69\u5B50\u4E5F\u4E70\u4E86\u4E00\u4E2A\u5EA7\u4F4D\uFF0C\u628A\u4ED6\u7684\u73A9\u5177\u718A\u653E\u5728\u5EA7\u4F4D\u4E0A\u966A\u7740\u4ED6\u3002\u4E58\u52A1\u957F\u5728\u8D77\u98DE\u524D\u5411\u5468\u56F4\u4E58\u5BA2\u8BF4\u660E\u4E86\u60C5\u51B5\uFF0C\u5927\u5BB6\u90FD\u9009\u62E9\u7406\u89E3\u5E76\u4FDD\u6301\u6C89\u9ED8\u3002",
+    keyClues: ["\u5EA7\u4F4D\u662F\u66FF\u4E00\u4E2A\u5B69\u5B50\u4E70\u7684", "\u5B69\u5B50\u5DF2\u7ECF\u53BB\u4E16\uFF0C\u6BCD\u4EB2\u5E26\u7740\u9AA8\u7070\u56DE\u4E61", "\u4E58\u52A1\u957F\u8BF4\u660E\u540E\u4E58\u5BA2\u4EEC\u9009\u62E9\u7406\u89E3"]
+  },
+  {
+    id: "soup-16",
+    title: "\u9519\u53F7\u7684\u77ED\u4FE1",
+    difficulty: "medium",
+    surface: "\u4E0A\u73ED\u65CF\u6536\u5230\u4E00\u6761\u53D1\u9519\u53F7\u7801\u7684\u77ED\u4FE1\uFF1A\u201C\u5988\uFF0C\u6211\u5230\u5BB6\u4E86\uFF0C\u52FF\u5FF5\u3002\u201D\u4ED6\u6CA1\u6709\u5220\u9664\uFF0C\u800C\u662F\u56DE\u590D\u4E86\u4E00\u53E5\u8BDD\u3002\u8FC7\u4E86\u4E00\u4F1A\u513F\uFF0C\u5BF9\u65B9\u56DE\u4E86\u4E00\u4E2A\u53C8\u54ED\u53C8\u7B11\u7684\u8868\u60C5\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u53D1\u4FE1\u4EBA\u7684\u6BCD\u4EB2\u51E0\u5E74\u524D\u53BB\u4E16\u4E86\uFF0C\u4ED6\u4E00\u76F4\u4E60\u60EF\u6BCF\u5929\u7ED9\u6BCD\u4EB2\u7684\u53F7\u7801\u53D1\u77ED\u4FE1\u62A5\u5E73\u5B89\u3002\u90A3\u4E2A\u53F7\u7801\u505C\u7528\u540E\u88AB\u8FD0\u8425\u5546\u91CD\u65B0\u5206\u914D\u7ED9\u4E86\u4E0A\u73ED\u65CF\u3002\u4E0A\u73ED\u65CF\u660E\u767D\u4E86\u524D\u56E0\u540E\u679C\uFF0C\u56DE\u590D\u201C\u5230\u5BB6\u5C31\u597D\uFF0C\u65E9\u70B9\u4F11\u606F\u201D\uFF0C\u53D1\u4FE1\u4EBA\u53C8\u54ED\u53C8\u7B11\uFF0C\u628A\u8FD9\u5F53\u4F5C\u4E00\u6B21\u6E29\u67D4\u7684\u56DE\u5E94\u3002",
+    keyClues: ["\u53F7\u7801\u539F\u6765\u5C5E\u4E8E\u53D1\u4FE1\u4EBA\u5DF2\u6545\u7684\u6BCD\u4EB2", "\u53F7\u7801\u88AB\u91CD\u65B0\u5206\u914D\u7ED9\u4E86\u6536\u4FE1\u4EBA", "\u6536\u4FE1\u4EBA\u9009\u62E9\u7528\u6BCD\u4EB2\u7684\u53E3\u543B\u6E29\u67D4\u56DE\u590D"]
+  },
+  {
+    id: "soup-17",
+    title: "\u51C6\u70B9\u7684\u7535\u68AF",
+    difficulty: "medium",
+    surface: "\u4E00\u680B\u8001\u5C45\u6C11\u697C\u7684\u7535\u68AF\u6BCF\u665A\u5341\u70B9\u6574\u90FD\u4F1A\u81EA\u5DF1\u505C\u5728\u4E09\u697C\uFF0C\u6253\u5F00\u95E8\uFF0C\u91CC\u9762\u7A7A\u65E0\u4E00\u4EBA\uFF0C\u51E0\u5206\u949F\u540E\u624D\u6062\u590D\u6B63\u5E38\u3002\u7269\u4E1A\u67E5\u4E0D\u51FA\u6545\u969C\uFF0C\u5374\u4E5F\u4E0D\u53BB\u4FEE\u3002\u5E74\u5E95\uFF0C301 \u7684\u4F4F\u6237\u7ED9\u7269\u4E1A\u9001\u53BB\u4E00\u9762\u9526\u65D7\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "301 \u4F4F\u7740\u4E00\u4F4D\u76F2\u4EBA\u8001\u4EBA\uFF0C\u6BCF\u665A\u5341\u70B9\u4E0B\u697C\u6563\u6B65\u3002\u7269\u4E1A\u6084\u6084\u7ED9\u7535\u68AF\u8BBE\u7F6E\u4E86\u5B9A\u65F6\u53EC\u68AF\uFF0C\u5341\u70B9\u81EA\u52A8\u505C\u5230\u4E09\u697C\u5E76\u5F00\u95E8\u7B49\u5F85\uFF0C\u514D\u5F97\u8001\u4EBA\u5728\u697C\u9053\u91CC\u6478\u7D22\u3002\u6240\u8C13\u201C\u6545\u969C\u201D\u5176\u5B9E\u662F\u7269\u4E1A\u7279\u610F\u505A\u7684\u8BBE\u7F6E\u3002",
+    keyClues: ["\u7535\u68AF\u505C\u9760\u662F\u7269\u4E1A\u7279\u610F\u8BBE\u7F6E\u7684", "301 \u4F4F\u6237\u662F\u76F2\u4EBA\u8001\u4EBA", "\u6BCF\u665A\u5341\u70B9\u8001\u4EBA\u8981\u4E0B\u697C\uFF0C\u7535\u68AF\u5728\u7B49\u4ED6"]
+  },
+  {
+    id: "soup-18",
+    title: "\u7B2C\u5341\u4E09\u4E0B\u949F\u58F0",
+    difficulty: "medium",
+    surface: "\u5C71\u6751\u7684\u7960\u5802\u6BCF\u5929\u6B63\u5348\u90FD\u4F1A\u6572\u5341\u4E8C\u4E0B\u949F\u3002\u8FD9\u5929\u5B83\u5374\u6572\u4E86\u5341\u4E09\u4E0B\uFF0C\u6751\u6C11\u4EEC\u7ACB\u523B\u4E22\u4E0B\u624B\u91CC\u7684\u6D3B\uFF0C\u7EB7\u7EB7\u5F80\u7960\u5802\u6D8C\u53BB\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u6751\u91CC\u6709\u4E2A\u7EA6\u5B9A\uFF1A\u949F\u58F0\u5982\u679C\u591A\u6572\u4E00\u4E0B\uFF0C\u5C31\u8868\u793A\u6709\u5B69\u5B50\u8D70\u5931\u4E86\uFF0C\u5168\u6751\u4EBA\u90FD\u8981\u653E\u4E0B\u624B\u5934\u7684\u4E8B\u53BB\u5E2E\u5FD9\u5BFB\u627E\u3002\u8FD9\u5929\u6B63\u597D\u6709\u4E2A\u5B69\u5B50\u8FDB\u5C71\u540E\u6CA1\u56DE\u5BB6\uFF0C\u5BB6\u4EBA\u6572\u949F\u6C42\u52A9\uFF0C\u6240\u4EE5\u6751\u6C11\u4EEC\u7ACB\u523B\u8D76\u53BB\u96C6\u5408\u3002",
+    keyClues: ["\u591A\u6572\u4E00\u4E0B\u949F\u58F0\u662F\u6751\u91CC\u7684\u7EA6\u5B9A\u4FE1\u53F7", "\u4FE1\u53F7\u8868\u793A\u6709\u5B69\u5B50\u8D70\u5931", "\u6751\u6C11\u653E\u4E0B\u6D3B\u53BB\u96C6\u5408\u5E2E\u5FD9\u641C\u5BFB"]
+  },
+  {
+    id: "soup-19",
+    title: "\u4E24\u6761\u5F71\u5B50",
+    difficulty: "medium",
+    surface: "\u6DF1\u591C\uFF0C\u4E00\u4E2A\u7537\u4EBA\u8D70\u5728\u6CA1\u6709\u4EBA\u884C\u9053\u7684\u90CA\u5916\u516C\u8DEF\u4E0A\uFF0C\u8DEF\u8FB9\u53EA\u6709\u4E00\u76CF\u660F\u9EC4\u7684\u8DEF\u706F\u3002\u4ED6\u65E0\u610F\u95F4\u4F4E\u5934\uFF0C\u53D1\u73B0\u81EA\u5DF1\u811A\u4E0B\u7684\u5F71\u5B50\u53D8\u6210\u4E86\u4E24\u6761\uFF0C\u7ACB\u523B\u8F6C\u8EAB\u51B2\u5411\u8DEF\u8FB9\u7684\u6C34\u6C9F\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u4E00\u6761\u5F71\u5B50\u662F\u8DEF\u706F\u7167\u51FA\u6765\u7684\uFF0C\u591A\u51FA\u6765\u7684\u7B2C\u4E8C\u6761\u8BF4\u660E\u8EAB\u540E\u6709\u53E6\u4E00\u4E2A\u5149\u6E90\uFF0C\u800C\u4E14\u5F71\u5B50\u5728\u8FC5\u901F\u53D8\u77ED\u53D8\u6E05\u6670\u2014\u2014\u662F\u4E00\u8F86\u8F66\u6B63\u4ECE\u80CC\u540E\u9AD8\u901F\u903C\u8FD1\uFF0C\u8F66\u706F\u628A\u4ED6\u7684\u5F71\u5B50\u6295\u5728\u4E86\u524D\u65B9\u3002\u4ED6\u610F\u8BC6\u5230\u5371\u9669\uFF0C\u8D76\u7D27\u95EA\u907F\u5230\u8DEF\u8FB9\u3002",
+    keyClues: ["\u7B2C\u4E8C\u6761\u5F71\u5B50\u6765\u81EA\u53E6\u4E00\u4E2A\u5149\u6E90", "\u5149\u6E90\u662F\u8EAB\u540E\u9A76\u6765\u7684\u6C7D\u8F66\u8F66\u706F", "\u8F66\u6B63\u9AD8\u901F\u903C\u8FD1\uFF0C\u4ED6\u8D76\u7D27\u8EB2\u5F00"]
+  },
+  {
+    id: "soup-20",
+    title: "\u4E0D\u51FA\u58F0\u7684\u638C\u58F0",
+    difficulty: "medium",
+    surface: "\u4E00\u573A\u5A5A\u793C\u4E0A\u6CA1\u6709\u97F3\u4E50\uFF0C\u6CA1\u6709\u638C\u58F0\uFF0C\u5BBE\u5BA2\u4EEC\u53EA\u662F\u4E0D\u505C\u5730\u9AD8\u9AD8\u4E3E\u8D77\u53CC\u624B\u3002\u65B0\u4EBA\u770B\u7740\u8FD9\u4E00\u5E55\uFF0C\u54ED\u5F97\u6BD4\u8C01\u90FD\u5389\u5BB3\uFF0C\u5374\u8BF4\u8FD9\u662F\u4E16\u754C\u4E0A\u6700\u5B8C\u7F8E\u7684\u5A5A\u793C\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u65B0\u90CE\u65B0\u5A18\u90FD\u662F\u542C\u969C\u4EBA\u58EB\uFF0C\u5BBE\u5BA2\u5927\u591A\u4E5F\u662F\u4ED6\u4EEC\u7684\u542C\u969C\u670B\u53CB\u548C\u4F1A\u624B\u8BED\u7684\u5BB6\u4EBA\u3002\u624B\u8BED\u91CC\u7684\u201C\u9F13\u638C\u201D\u5C31\u662F\u4E3E\u8D77\u53CC\u624B\u6447\u52A8\u624B\u8155\uFF0C\u6240\u4EE5\u73B0\u573A\u5B89\u9759\u65E0\u58F0\uFF0C\u5374\u662F\u6700\u70ED\u70C8\u7684\u795D\u798F\u3002",
+    keyClues: ["\u65B0\u4EBA\u662F\u542C\u969C\u4EBA\u58EB", "\u4E3E\u8D77\u53CC\u624B\u6447\u52A8\u662F\u624B\u8BED\u91CC\u7684\u9F13\u638C", "\u5B89\u9759\u662F\u56E0\u4E3A\u5927\u5BB6\u7528\u624B\u8BED\u8868\u8FBE\u795D\u798F"]
+  },
+  {
+    id: "soup-21",
+    title: "\u8C03\u8F6C\u7684\u540E\u89C6\u955C",
+    difficulty: "medium",
+    surface: "\u4E00\u540D\u4E58\u5BA2\u4E0A\u4E86\u51FA\u79DF\u8F66\uFF0C\u53F8\u673A\u7ACB\u523B\u628A\u540E\u89C6\u955C\u8F6C\u5411\u4E86\u4ED6\uFF0C\u4E00\u8DEF\u4E0A\u65F6\u4E0D\u65F6\u76EF\u7740\u770B\uFF0C\u4EC0\u4E48\u4E5F\u4E0D\u95EE\u3002\u6700\u540E\u8F66\u5E76\u6CA1\u6709\u5F00\u5230\u4E58\u5BA2\u62A5\u7684\u90A3\u4E2A\u5730\u5740\uFF0C\u4E58\u5BA2\u4E0B\u8F66\u65F6\u5374\u5BF9\u53F8\u673A\u8FDE\u58F0\u9053\u8C22\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u4E58\u5BA2\u4E0A\u8F66\u65F6\u8138\u8272\u53D1\u767D\uFF0C\u4E00\u76F4\u7528\u624B\u6309\u7740\u80F8\u53E3\uFF0C\u52C9\u5F3A\u62A5\u51FA\u5730\u5740\u540E\u5C31\u8BF4\u4E0D\u51FA\u8BDD\u3002\u53F8\u673A\u6000\u7591\u4ED6\u662F\u5FC3\u810F\u75C5\u53D1\u4F5C\uFF0C\u4E00\u8DEF\u89C2\u5BDF\u53D1\u73B0\u4ED6\u8D8A\u6765\u8D8A\u4E25\u91CD\uFF0C\u4FBF\u64C5\u81EA\u6539\u9053\u76F4\u63A5\u5F00\u5230\u6700\u8FD1\u7684\u533B\u9662\u6025\u8BCA\u3002\u4E58\u5BA2\u88AB\u786E\u8BCA\u4E3A\u5FC3\u6897\uFF0C\u56E0\u62A2\u6551\u53CA\u65F6\u8131\u9669\uFF0C\u6240\u4EE5\u4E8B\u540E\u611F\u8C22\u53F8\u673A\u3002",
+    keyClues: ["\u4E58\u5BA2\u4E0A\u8F66\u65F6\u8138\u8272\u53D1\u767D\u3001\u6309\u7740\u80F8\u53E3", "\u53F8\u673A\u6000\u7591\u4ED6\u5FC3\u810F\u75C5\u53D1\u4F5C", "\u53F8\u673A\u64C5\u81EA\u6539\u9053\u9001\u4ED6\u53BB\u533B\u9662"]
+  },
+  {
+    id: "soup-22",
+    title: "\u6CA1\u6709\u5F00\u706F\u7684\u4EBA",
+    difficulty: "medium",
+    surface: "\u6DF1\u591C\uFF0C\u4E00\u4E2A\u5973\u4EBA\u5F00\u95E8\u56DE\u5BB6\uFF0C\u521A\u8FDB\u95E8\u5C31\u505C\u4F4F\u4E86\u3002\u5979\u6CA1\u6709\u5F00\u706F\uFF0C\u800C\u662F\u6478\u9ED1\u51B2\u5230\u9633\u53F0\u628A\u7A97\u6237\u5168\u90E8\u6253\u5F00\uFF0C\u7136\u540E\u8DD1\u5230\u697C\u9053\u91CC\u624D\u62FF\u51FA\u624B\u673A\u62A5\u4E86\u8B66\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5979\u4E00\u8FDB\u95E8\u5C31\u95FB\u5230\u6D53\u70C8\u7684\u7164\u6C14\u5473\uFF0C\u77E5\u9053\u5BB6\u91CC\u7164\u6C14\u6CC4\u6F0F\u3002\u5F00\u5173\u706F\u4F1A\u4EA7\u751F\u7535\u706B\u82B1\uFF0C\u53EF\u80FD\u5F15\u7206\u7164\u6C14\uFF0C\u6240\u4EE5\u5979\u4E0D\u78B0\u4EFB\u4F55\u7535\u5668\u5F00\u5173\uFF0C\u5148\u5F00\u7A97\u901A\u98CE\uFF0C\u518D\u5230\u5B89\u5168\u7684\u5730\u65B9\u62A5\u8B66\u3002",
+    keyClues: ["\u5BB6\u91CC\u7164\u6C14\u6CC4\u6F0F", "\u5F00\u706F\u53EF\u80FD\u4EA7\u751F\u7535\u706B\u82B1\u5F15\u7206\u7164\u6C14", "\u5148\u901A\u98CE\uFF0C\u518D\u5230\u5B89\u5168\u5904\u62A5\u8B66"]
+  },
+  {
+    id: "soup-23",
+    title: "\u665A\u4E86\u5341\u5206\u949F\u7684\u70DF\u82B1",
+    difficulty: "medium",
+    surface: "\u8DE8\u5E74\u591C\uFF0C\u5E7F\u573A\u4E0A\u7684\u70DF\u82B1\u6BD4\u9884\u544A\u7684\u65F6\u95F4\u63A8\u8FDF\u4E86\u5341\u5206\u949F\u624D\u5F00\u59CB\u3002\u6570\u4E07\u540D\u89C2\u4F17\u6CA1\u6709\u4EBA\u62B1\u6028\uFF0C\u5E02\u957F\u4E8B\u540E\u8FD8\u516C\u5F00\u8868\u626C\u4E86\u70DF\u82B1\u8D1F\u8D23\u4EBA\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5012\u6570\u524D\u51E0\u5206\u949F\uFF0C\u4E00\u67B6\u8FD0\u9001\u5F85\u79FB\u690D\u5668\u5B98\u7684\u533B\u7597\u76F4\u5347\u673A\u9700\u8981\u4ECE\u5E7F\u573A\u4E0A\u7A7A\u98DE\u8FC7\uFF0C\u8D76\u5F80\u533B\u9662\uFF0C\u65F6\u95F4\u975E\u5E38\u7D27\u8FEB\u3002\u70DF\u82B1\u5347\u7A7A\u7684\u533A\u57DF\u6B63\u597D\u5728\u822A\u7EBF\u4E0A\uFF0C\u4F1A\u5371\u53CA\u98DE\u884C\u5B89\u5168\uFF0C\u8D1F\u8D23\u4EBA\u679C\u65AD\u63A8\u8FDF\uFF0C\u5E76\u7528\u5E7F\u64AD\u5411\u89C2\u4F17\u89E3\u91CA\u4E86\u539F\u56E0\uFF0C\u5927\u5BB6\u90FD\u7406\u89E3\u5E76\u9F13\u638C\u3002",
+    keyClues: ["\u6709\u533B\u7597\u76F4\u5347\u673A\u8981\u4ECE\u4E0A\u7A7A\u98DE\u8FC7", "\u76F4\u5347\u673A\u5728\u8FD0\u9001\u5668\u5B98\uFF0C\u4E89\u5206\u593A\u79D2", "\u70DF\u82B1\u4F1A\u5371\u53CA\u98DE\u884C\uFF0C\u6240\u4EE5\u63A8\u8FDF\u5E76\u5411\u89C2\u4F17\u8BF4\u660E"]
+  },
+  {
+    id: "soup-24",
+    title: "\u6572\u5899\u4E09\u4E0B",
+    difficulty: "medium",
+    surface: "\u72EC\u5C45\u7684\u5E74\u8F7B\u4EBA\u642C\u8FDB\u65B0\u5BB6\u540E\uFF0C\u6BCF\u665A\u4E5D\u70B9\u9694\u58C1\u90FD\u4F1A\u4F20\u6765\u4E09\u4E0B\u6572\u5899\u58F0\uFF0C\u4ED6\u4FBF\u56DE\u6572\u4E09\u4E0B\u3002\u67D0\u5929\u665A\u4E0A\u4E5D\u70B9\uFF0C\u9694\u58C1\u6CA1\u6709\u6572\uFF0C\u4ED6\u5374\u7ACB\u523B\u51B2\u51FA\u95E8\u53BB\u7838\u54CD\u4E86\u90BB\u5C45\u7684\u95E8\uFF0C\u8FD8\u62A5\u4E86\u8B66\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u9694\u58C1\u4F4F\u7740\u4E00\u4F4D\u72EC\u5C45\u8001\u4EBA\uFF0C\u642C\u5BB6\u5F53\u5929\u8001\u4EBA\u5728\u95E8\u4E0A\u7559\u4E86\u5F20\u7EB8\u6761\uFF1A\u6BCF\u665A\u6572\u4E09\u4E0B\u4EE3\u8868\u201C\u6211\u4ECA\u5929\u5E73\u5B89\u201D\u3002\u90A3\u5929\u8001\u4EBA\u6CA1\u6709\u6572\uFF0C\u5E74\u8F7B\u4EBA\u62C5\u5FC3\u51FA\u4E8B\uFF0C\u53EB\u4E0D\u5F00\u95E8\uFF0C\u7ACB\u523B\u62A5\u8B66\u8BA9\u4EBA\u6765\u5F00\u9501\u6551\u63F4\u3002\u8001\u4EBA\u5176\u5B9E\u662F\u7A81\u53D1\u8111\u6897\u5012\u5728\u5C4B\u91CC\uFF0C\u56E0\u53D1\u73B0\u53CA\u65F6\u5F97\u6551\u3002",
+    keyClues: ["\u9694\u58C1\u662F\u72EC\u5C45\u8001\u4EBA", "\u6572\u4E09\u4E0B\u662F\u62A5\u5E73\u5B89\u7684\u7EA6\u5B9A", "\u8FD9\u665A\u6CA1\u6709\u6572\uFF0C\u5E74\u8F7B\u4EBA\u5224\u65AD\u8001\u4EBA\u51FA\u4E8B\u4E86"]
+  },
+  {
+    id: "soup-25",
+    title: "\u672B\u73ED\u516C\u4EA4\u4E0A\u7684\u8001\u4EBA",
+    difficulty: "medium",
+    surface: "\u672B\u73ED\u516C\u4EA4\u8F66\u4E0A\u53EA\u5269\u4E0B\u4E00\u4F4D\u8001\u4EBA\u3002\u53F8\u673A\u5F00\u5230\u7EC8\u70B9\u7AD9\u540E\u6CA1\u6709\u8BA9\u4ED6\u4E0B\u8F66\uFF0C\u800C\u662F\u76F4\u63A5\u628A\u8F66\u5F00\u8FDB\u4E86\u6D3E\u51FA\u6240\u3002\u8001\u4EBA\u4E0B\u8F66\u540E\u832B\u7136\u5730\u770B\u7740\u56DB\u5468\uFF0C\u5BB6\u4EBA\u8D76\u5230\u65F6\u5BF9\u53F8\u673A\u5343\u6069\u4E07\u8C22\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u8001\u4EBA\u60A3\u6709\u963F\u5C14\u8328\u6D77\u9ED8\u75C7\uFF0C\u72EC\u81EA\u4E0A\u8F66\u540E\u4E00\u76F4\u5750\u5230\u7EC8\u70B9\u7AD9\uFF0C\u5374\u8BF4\u4E0D\u6E05\u81EA\u5DF1\u8981\u53BB\u54EA\u91CC\u3002\u53F8\u673A\u53D1\u73B0\u8001\u4EBA\u8863\u9886\u91CC\u7F1D\u7740\u4E00\u5757\u5E03\u6761\uFF0C\u4E0A\u9762\u5199\u7740\u201C\u5982\u679C\u6211\u8D70\u4E22\u4E86\uFF0C\u8BF7\u9001\u6211\u53BB\u6D3E\u51FA\u6240\u8054\u7CFB\u5BB6\u4EBA\u201D\uFF0C\u4E8E\u662F\u6539\u5F00\u5230\u6D3E\u51FA\u6240\uFF0C\u6C11\u8B66\u636E\u6B64\u8054\u7CFB\u4E0A\u4E86\u6B63\u5728\u56DB\u5904\u5BFB\u627E\u7684\u5BB6\u4EBA\u3002",
+    keyClues: ["\u8001\u4EBA\u662F\u5931\u667A\u75C7\u60A3\u8005", "\u8863\u670D\u4E0A\u7F1D\u7740\u6C42\u52A9\u5E03\u6761", "\u53F8\u673A\u636E\u6B64\u9001\u4ED6\u53BB\u6D3E\u51FA\u6240\u8054\u7CFB\u5BB6\u4EBA"]
+  },
+  {
+    id: "soup-26",
+    title: "\u6EE1\u6708\u591C\u7684\u8239",
+    difficulty: "hard",
+    surface: "\u6EE1\u6708\u4E4B\u591C\uFF0C\u5929\u6C14\u6674\u597D\uFF0C\u6D77\u9762\u5E73\u9759\u3002\u6E14\u6751\u7684\u8001\u6E14\u6C11\u5374\u53EB\u4E0A\u5168\u6751\u4EBA\uFF0C\u628A\u6240\u6709\u6E14\u8239\u90FD\u62D6\u5230\u4E86\u79BB\u6D77\u5F88\u8FDC\u7684\u9AD8\u5904\u3002\u7B2C\u4E8C\u5929\u6E05\u6668\uFF0C\u4F4E\u5904\u7684\u6C99\u6EE9\u88AB\u6D77\u6C34\u6DF9\u6CA1\uFF0C\u5927\u5BB6\u90FD\u8BF4\u5E78\u4E8F\u62D6\u5F97\u65E9\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u6EE1\u6708\u65F6\u592A\u9633\u3001\u6708\u4EAE\u548C\u5730\u7403\u5927\u81F4\u5728\u4E00\u6761\u76F4\u7EBF\u4E0A\uFF0C\u6F6E\u6C50\u53E0\u52A0\u5F62\u6210\u5929\u6587\u5927\u6F6E\uFF0C\u6C34\u4F4D\u672C\u6765\u5C31\u6BD4\u5E73\u65F6\u9AD8\u3002\u8001\u6E14\u6C11\u53C8\u4ECE\u5E7F\u64AD\u91CC\u5F97\u77E5\u8FDC\u6D77\u6709\u5F3A\u53F0\u98CE\u6B63\u5728\u903C\u8FD1\uFF0C\u53F0\u98CE\u5E26\u6765\u7684\u6D8C\u6D6A\u548C\u98CE\u66B4\u589E\u6C34\u4F1A\u53E0\u52A0\u5728\u5927\u6F6E\u4E4B\u4E0A\uFF0C\u5373\u4F7F\u672C\u5730\u65E0\u98CE\u65E0\u96E8\uFF0C\u6D77\u6C34\u4E5F\u4F1A\u6DA8\u5230\u5E73\u65F6\u591F\u4E0D\u5230\u7684\u9AD8\u5EA6\u3002\u6240\u4EE5\u4ED6\u8BA9\u5927\u5BB6\u628A\u8239\u62D6\u5230\u9AD8\u5904\u3002",
+    keyClues: ["\u6EE1\u6708\u4F1A\u5F62\u6210\u5929\u6587\u5927\u6F6E\uFF0C\u6C34\u4F4D\u672C\u6765\u504F\u9AD8", "\u8FDC\u6D77\u6709\u53F0\u98CE\uFF0C\u6D8C\u6D6A\u548C\u589E\u6C34\u53E0\u52A0", "\u672C\u5730\u98CE\u5E73\u6D6A\u9759\u53EA\u662F\u5047\u8C61\uFF0C\u6D77\u6C34\u4F1A\u6F2B\u4E0A\u9AD8\u5904"]
+  },
+  {
+    id: "soup-27",
+    title: "\u65AD\u6D41\u7684\u6EAA",
+    difficulty: "hard",
+    surface: "\u5F92\u6B65\u961F\u6CBF\u7740\u5C71\u8C37\u91CC\u7684\u5C0F\u6EAA\u4E0B\u5C71\u3002\u5411\u5BFC\u770B\u7740\u6EAA\u6C34\u53D1\u4E86\u51E0\u79D2\u5446\uFF0C\u7A81\u7136\u4E0B\u4EE4\u653E\u5F03\u901A\u5F80\u8C37\u5E95\u7684\u8FD1\u8DEF\uFF0C\u5168\u961F\u722C\u4E0A\u9AD8\u5904\u7684\u5C71\u810A\u3002\u534A\u5C0F\u65F6\u540E\uFF0C\u8C37\u5E95\u7684\u5C0F\u8DEF\u88AB\u6D2A\u6C34\u51B2\u57AE\u3002\u5411\u5BFC\u8BF4\u4ED6\u5E76\u4E0D\u4F1A\u9884\u77E5\u672A\u6765\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5411\u5BFC\u53D1\u73B0\u539F\u672C\u6E4D\u6025\u7684\u6EAA\u6C34\u5728\u51E0\u5206\u949F\u5185\u7A81\u7136\u53D8\u6D45\u53D8\u7EC6\uFF0C\u5FEB\u8981\u65AD\u6D41\uFF0C\u968F\u540E\u53C8\u53D8\u5F97\u6D51\u6D4A\u3002\u4ED6\u5224\u65AD\u662F\u4E0A\u6E38\u5C71\u4F53\u57AE\u584C\u5835\u4F4F\u4E86\u6CB3\u9053\u3001\u5F62\u6210\u4E86\u5830\u585E\u6E56\uFF0C\u4E00\u65E6\u5830\u585E\u4F53\u6E83\u51B3\uFF0C\u6D2A\u6C34\u4F1A\u987A\u7740\u5C71\u8C37\u51B2\u4E0B\u6765\uFF0C\u4E8E\u662F\u5E26\u961F\u4F0D\u64A4\u5230\u9AD8\u5904\u3002",
+    keyClues: ["\u6EAA\u6C34\u7A81\u7136\u53D8\u7EC6\u51E0\u4E4E\u65AD\u6D41", "\u4E0A\u6E38\u5C71\u4F53\u57AE\u584C\u5835\u4F4F\u6CB3\u9053\u5F62\u6210\u5830\u585E\u6E56", "\u5830\u585E\u4F53\u6E83\u51B3\u4F1A\u5F15\u53D1\u6D2A\u6C34\uFF0C\u6240\u4EE5\u64A4\u5230\u9AD8\u5904"]
+  },
+  {
+    id: "soup-28",
+    title: "\u7A97\u53E3\u7684\u6325\u624B",
+    difficulty: "hard",
+    surface: "\u6DF1\u591C\uFF0C\u4E00\u4E2A\u7537\u4EBA\u5728\u5BB6\u91CC\u770B\u5230\u5BF9\u9762\u697C\u7684\u7A97\u53E3\u6709\u4EBA\u5728\u671D\u4ED6\u6325\u624B\u3002\u4ED6\u4E0B\u610F\u8BC6\u56DE\u4E86\u4E00\u4E0B\uFF0C\u968F\u540E\u8138\u8272\u4E00\u53D8\uFF0C\u7ACB\u523B\u51B2\u51FA\u5BB6\u95E8\uFF0C\u5E76\u62E8\u6253\u4E86\u62A5\u8B66\u7535\u8BDD\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5BF9\u9762\u7A97\u53E3\u7684\u4EBA\u505A\u7684\u4E0D\u662F\u666E\u901A\u7684\u6325\u624B\uFF0C\u800C\u662F\u56FD\u9645\u901A\u7528\u7684\u6C42\u6551\u624B\u52BF\uFF1A\u624B\u638C\u5411\u5916\uFF0C\u628A\u62C7\u6307\u6298\u8FDB\u638C\u5FC3\uFF0C\u518D\u7528\u56DB\u6307\u63E1\u4F4F\u62C7\u6307\u3002\u7537\u4EBA\u66FE\u5728\u57F9\u8BAD\u91CC\u5B66\u8FC7\uFF0C\u7ACB\u523B\u610F\u8BC6\u5230\u5BF9\u9762\u5C4B\u91CC\u6709\u4EBA\u9047\u9669\u5E76\u4E14\u65E0\u6CD5\u51FA\u58F0\u6C42\u52A9\uFF0C\u4E8E\u662F\u62A5\u8B66\u5E76\u8D76\u4E86\u8FC7\u53BB\u3002",
+    keyClues: ["\u5BF9\u65B9\u505A\u7684\u662F\u6C42\u6551\u624B\u52BF\u800C\u4E0D\u662F\u666E\u901A\u6325\u624B", "\u624B\u52BF\u662F\u62C7\u6307\u6298\u8FDB\u638C\u5FC3\u518D\u63E1\u62F3", "\u5BF9\u9762\u6709\u4EBA\u9047\u9669\u65E0\u6CD5\u51FA\u58F0\uFF0C\u6240\u4EE5\u4ED6\u62A5\u8B66"]
+  },
+  {
+    id: "soup-29",
+    title: "\u5BA1\u8BAF\u5BA4\u5916\u7684\u53E3\u54E8",
+    difficulty: "hard",
+    surface: "\u5211\u8B66\u5728\u5BA1\u8BAF\u5BA4\u5916\u542C\u89C1\u88AB\u5173\u62BC\u7684\u5ACC\u7591\u4EBA\u968F\u53E3\u5439\u4E86\u4E00\u5C0F\u6BB5\u53E3\u54E8\uFF0C\u4ED6\u6123\u4E86\u4E00\u4E0B\uFF0C\u8F6C\u8EAB\u8D70\u8FDB\u5BA1\u8BAF\u5BA4\uFF0C\u5F53\u573A\u89E3\u5F00\u4E86\u5ACC\u7591\u4EBA\u7684\u624B\u94D0\uFF0C\u8FD8\u5411\u4ED6\u656C\u4E86\u4E2A\u793C\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u5ACC\u7591\u4EBA\u5176\u5B9E\u662F\u6F5C\u4F0F\u5728\u72AF\u7F6A\u56E2\u4F19\u91CC\u7684\u5367\u5E95\u8B66\u5BDF\uFF0C\u8FD9\u6B21\u884C\u52A8\u4ED6\u88AB\u5F53\u4F5C\u56E2\u4F19\u6210\u5458\u4E00\u8D77\u6293\u83B7\uFF0C\u4E3A\u4E86\u4E0D\u66B4\u9732\u8EAB\u4EFD\u65E0\u6CD5\u76F4\u63A5\u8868\u660E\u3002\u4ED6\u5439\u7684\u662F\u4E0E\u4E0A\u7EA7\u7EA6\u5B9A\u597D\u7684\u8054\u7EDC\u6697\u53F7\u65CB\u5F8B\uFF0C\u800C\u8FD9\u4F4D\u5211\u8B66\u6B63\u662F\u5F53\u5E74\u53C2\u4E0E\u5236\u5B9A\u6697\u53F7\u7684\u8054\u7EDC\u4EBA\u4E4B\u4E00\uFF0C\u542C\u51FA\u6697\u53F7\u540E\u786E\u8BA4\u4E86\u4ED6\u7684\u8EAB\u4EFD\uFF0C\u7ACB\u5373\u653E\u4EBA\u5E76\u81F4\u656C\u3002",
+    keyClues: ["\u5ACC\u7591\u4EBA\u662F\u5367\u5E95\u8B66\u5BDF", "\u53E3\u54E8\u662F\u4E8B\u5148\u7EA6\u5B9A\u7684\u8054\u7EDC\u6697\u53F7", "\u5211\u8B66\u8BA4\u51FA\u6697\u53F7\uFF0C\u786E\u8BA4\u8EAB\u4EFD\u540E\u653E\u4EBA"]
+  },
+  {
+    id: "soup-30",
+    title: "\u6CA1\u6709\u6C14\u6CE1\u7684\u540C\u4F34",
+    difficulty: "hard",
+    surface: "\u6C34\u4E0B\u4E8C\u5341\u7C73\uFF0C\u4E00\u540D\u6F5C\u6C34\u5458\u76EF\u7740\u540C\u4F34\u770B\u4E86\u51E0\u79D2\uFF0C\u7A81\u7136\u51B2\u8FC7\u53BB\u628A\u81EA\u5DF1\u7684\u5907\u7528\u547C\u5438\u5668\u585E\u8FDB\u4ED6\u5634\u91CC\uFF0C\u62B1\u7740\u4ED6\u4E0A\u6D6E\u3002\u540C\u4F34\u6B64\u524D\u6CA1\u6709\u505A\u8FC7\u4EFB\u4F55\u6C42\u6551\u52A8\u4F5C\uFF0C\u4E0A\u5CB8\u540E\u5374\u4E00\u76F4\u5728\u9053\u8C22\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u6F5C\u6C34\u5458\u547C\u5438\u65F6\u4F1A\u4E0D\u65AD\u547C\u51FA\u6C14\u6CE1\uFF0C\u4ED6\u53D1\u73B0\u540C\u4F34\u5F88\u4E45\u6CA1\u6709\u5192\u51FA\u4E00\u4E2A\u6C14\u6CE1\u3002\u540C\u4F34\u7684\u6C14\u74F6\u5DF2\u7ECF\u8017\u5C3D\uFF0C\u5374\u56E0\u4E3A\u7A92\u606F\u524D\u7684\u6050\u614C\u548C\u6C2E\u9189\uFF0C\u6CA1\u6709\u53D1\u51FA\u6C42\u6551\u624B\u52BF\uFF0C\u5DF2\u7ECF\u5C4F\u606F\u50F5\u4F4F\u3002\u4ED6\u7ACB\u5373\u5206\u4EAB\u5907\u7528\u6C14\u6E90\u5E76\u5E26\u4ED6\u4E0A\u5347\uFF0C\u6240\u4EE5\u540C\u4F34\u624D\u5F97\u6551\u3002",
+    keyClues: ["\u547C\u5438\u4F1A\u4EA7\u751F\u6C14\u6CE1", "\u540C\u4F34\u5F88\u4E45\u6CA1\u6709\u5192\u6C14\u6CE1\uFF0C\u8BF4\u660E\u6C14\u5DF2\u8017\u5C3D", "\u540C\u4F34\u6CA1\u6709\u6C42\u6551\uFF0C\u4ED6\u9760\u89C2\u5BDF\u53D1\u73B0\u5E76\u5206\u4EAB\u6C14\u6E90"]
+  },
+  {
+    id: "soup-31",
+    title: "\u80CC\u5728\u8EAB\u540E\u7684\u624B",
+    difficulty: "hard",
+    surface: "\u8001\u7535\u5DE5\u4FEE\u914D\u7535\u7BB1\u65F6\uFF0C\u603B\u662F\u628A\u4E00\u53EA\u624B\u80CC\u5728\u8EAB\u540E\uFF0C\u54EA\u6015\u5E72\u6D3B\u5F88\u8D39\u52B2\u3002\u5F92\u5F1F\u89C9\u5F97\u4ED6\u5728\u6446\u67B6\u5B50\uFF0C\u8001\u7535\u5DE5\u53EA\u8BF4\u4E86\u4E00\u53E5\uFF1A\u201C\u8FD9\u6837\u5C31\u6B7B\u4E0D\u4E86\u3002\u201D\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u7535\u6D41\u8981\u5F62\u6210\u56DE\u8DEF\u624D\u4F1A\u4F24\u4EBA\u3002\u5982\u679C\u4E24\u53EA\u624B\u540C\u65F6\u63A5\u89E6\u5E26\u7535\u4F53\u548C\u5176\u4ED6\u5BFC\u4F53\uFF0C\u7535\u6D41\u4F1A\u4ECE\u4E00\u53EA\u624B\u8FDB\u5165\u3001\u4ECE\u53E6\u4E00\u53EA\u624B\u6D41\u51FA\uFF0C\u6A2A\u7A7F\u80F8\u8154\u548C\u5FC3\u810F\uFF0C\u6781\u6613\u81F4\u547D\u3002\u5355\u624B\u64CD\u4F5C\u3001\u53E6\u4E00\u53EA\u624B\u80CC\u5728\u8EAB\u540E\uFF0C\u7535\u6D41\u5373\u4F7F\u901A\u8FC7\u8EAB\u4F53\u4E5F\u4E0D\u4F1A\u6A2A\u7A7F\u5FC3\u810F\uFF0C\u5927\u5927\u964D\u4F4E\u81F4\u547D\u98CE\u9669\u3002",
+    keyClues: ["\u7535\u6D41\u8981\u5F62\u6210\u56DE\u8DEF\u624D\u4F1A\u4F24\u4EBA", "\u53CC\u624B\u89E6\u7535\u65F6\u7535\u6D41\u4F1A\u7A7F\u8FC7\u5FC3\u810F", "\u5355\u624B\u64CD\u4F5C\u662F\u4E3A\u4E86\u907F\u514D\u7535\u6D41\u6A2A\u7A7F\u80F8\u8154"]
+  },
+  {
+    id: "soup-32",
+    title: "\u5939\u751F\u7684\u7C73\u996D",
+    difficulty: "hard",
+    surface: "\u767B\u5C71\u961F\u5728\u8425\u5730\u716E\u996D\uFF0C\u6C34\u70E7\u5F00\u4E86\u5F88\u4E45\uFF0C\u7C73\u996D\u5374\u600E\u4E48\u4E5F\u716E\u4E0D\u719F\u3002\u961F\u957F\u5C1D\u4E86\u4E00\u53E3\uFF0C\u6CA1\u6709\u8D23\u602A\u4EFB\u4F55\u4EBA\uFF0C\u5F53\u665A\u5C31\u4E0B\u4EE4\u5168\u961F\u6574\u7406\u88C5\u5907\u4E0B\u64A4\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u7C73\u996D\u716E\u4E0D\u719F\u662F\u56E0\u4E3A\u6C14\u538B\u4F4E\uFF0C\u6C34\u5728\u4E0D\u5230100\u2103\u5C31\u6CB8\u817E\uFF0C\u6E29\u5EA6\u4E0D\u591F\u3002\u8425\u5730\u7684\u6D77\u62D4\u5DF2\u7ECF\u9AD8\u5230\u8BA9\u6C34\u7684\u6CB8\u70B9\u660E\u663E\u4E0B\u964D\uFF0C\u4E5F\u5C31\u662F\u6D77\u62D4\u8FC7\u9AD8\u3002\u961F\u957F\u636E\u6B64\u5224\u65AD\u8FD9\u4E2A\u9AD8\u5EA6\u5DF2\u7ECF\u8D85\u51FA\u961F\u5458\u80FD\u5B89\u5168\u9002\u5E94\u7684\u8303\u56F4\uFF0C\u7EE7\u7EED\u505C\u7559\u4F1A\u6709\u4E25\u91CD\u9AD8\u539F\u53CD\u5E94\u7684\u5371\u9669\uFF0C\u6240\u4EE5\u51B3\u5B9A\u4E0B\u64A4\u3002",
+    keyClues: ["\u6C34\u7684\u6CB8\u70B9\u968F\u6C14\u538B\u964D\u4F4E\u800C\u4E0B\u964D", "\u7C73\u996D\u716E\u4E0D\u719F\u8BF4\u660E\u8425\u5730\u6D77\u62D4\u6781\u9AD8", "\u7EE7\u7EED\u505C\u7559\u6709\u9AD8\u539F\u53CD\u5E94\u7684\u5371\u9669\uFF0C\u6240\u4EE5\u4E0B\u64A4"]
+  },
+  {
+    id: "soup-33",
+    title: "\u4E95\u5E95\u7684\u9633\u5149",
+    difficulty: "hard",
+    surface: "\u4E24\u5343\u591A\u5E74\u524D\uFF0C\u4E00\u4F4D\u5B66\u8005\u542C\u8BF4\u5357\u65B9\u4E00\u5EA7\u57CE\u5E02\u5728\u590F\u81F3\u6B63\u5348\u7684\u9633\u5149\u80FD\u76F4\u76F4\u7167\u8FDB\u6DF1\u4E95\u7684\u4E95\u5E95\u3002\u4ED6\u6CA1\u6709\u53BB\u770B\u8FD9\u4E2A\u5947\u89C2\uFF0C\u800C\u662F\u5728\u81EA\u5DF1\u6240\u5728\u7684\u57CE\u5E02\u540C\u4E00\u65F6\u523B\u63D2\u4E86\u4E00\u6839\u7AF9\u7AFF\uFF0C\u91CF\u5B8C\u5F71\u5B50\u540E\uFF0C\u8BF4\u51FA\u4E86\u4E00\u4E2A\u5173\u4E8E\u6574\u4E2A\u4E16\u754C\u7684\u60CA\u4EBA\u6570\u5B57\u3002\u4E3A\u4EC0\u4E48\uFF1F",
+    truth: "\u9633\u5149\u76F4\u5C04\u4E95\u5E95\uFF0C\u8BF4\u660E\u90A3\u4E00\u523B\u592A\u9633\u5C31\u5728\u90A3\u5EA7\u57CE\u5E02\u7684\u6B63\u5934\u9876\uFF1B\u800C\u5728\u4ED6\u6240\u5728\u7684\u57CE\u5E02\uFF0C\u540C\u4E00\u65F6\u523B\u7AF9\u7AFF\u6709\u5F71\u5B50\uFF0C\u8BF4\u660E\u592A\u9633\u4E0D\u5728\u5934\u9876\u3002\u7531\u5F71\u5B50\u957F\u5EA6\u53EF\u4EE5\u7B97\u51FA\u4E24\u5730\u9633\u5149\u7684\u5939\u89D2\uFF0C\u518D\u4E58\u4EE5\u4E24\u5730\u4E4B\u95F4\u7684\u8DDD\u79BB\uFF0C\u5C31\u80FD\u63A8\u7B97\u51FA\u5730\u7403\u7684\u5468\u957F\uFF0C\u4E5F\u8BF4\u660E\u5730\u7403\u662F\u7403\u5F62\u7684\u3002",
+    keyClues: ["\u4E95\u5E95\u6709\u9633\u5149\uFF0C\u8BF4\u660E\u592A\u9633\u5728\u90A3\u5EA7\u57CE\u5E02\u7684\u6B63\u5934\u9876", "\u53E6\u4E00\u5EA7\u57CE\u5E02\u540C\u4E00\u65F6\u523B\u7AFF\u5F71\u4E0D\u4E3A\u96F6", "\u7528\u5F71\u5B50\u5939\u89D2\u548C\u4E24\u5730\u8DDD\u79BB\u63A8\u7B97\u5730\u7403\u5468\u957F"]
   }
 ];
+var RANDOM_SOUP_PUZZLES = BUILTIN_SOUP_PUZZLES.filter((item) => item.difficulty !== "easy");
 
 // src/game/soup/core.ts
 function seededRandom3(seed) {
@@ -5062,7 +5444,27 @@ var SOUP_VERDICT_LABELS = {
   irrelevant: "\u65E0\u5173",
   solved: "\u7834\u6848\u6210\u529F"
 };
-function createSoupGame(setup, seed = (Date.now() ^ Math.floor(Math.random() * 2147483647)) >>> 0) {
+var COMPOSE_SCENES = ["\u6DF1\u591C\u7684\u4FBF\u5229\u5E97", "\u9AD8\u94C1\u7AD9\u53F0", "\u5C0F\u5B66\u6559\u5BA4", "\u8001\u5F0F\u516C\u5BD3\u697C", "\u6D77\u8FB9\u6C11\u5BBF", "\u533B\u9662\u8D70\u5ECA", "\u5267\u7EC4\u7247\u573A", "\u56FE\u4E66\u9986\u95ED\u9986\u540E", "\u5C71\u95F4\u7F06\u8F66", "\u5A5A\u793C\u73B0\u573A", "\u8DE8\u56FD\u822A\u73ED", "\u53E4\u73A9\u5E97", "\u5FEB\u9012\u9A7F\u7AD9", "\u5065\u8EAB\u623F", "\u52A8\u7269\u56ED", "\u8003\u573A", "\u83DC\u5E02\u573A", "\u5929\u6587\u53F0", "\u51FA\u79DF\u8F66\u540E\u5EA7", "\u7F51\u5427", "\u8C46\u6D46\u644A", "\u5730\u4E0B\u505C\u8F66\u573A", "\u97F3\u4E50\u4F1A\u540E\u53F0", "\u6E21\u8F6E\u7532\u677F"];
+var COMPOSE_OBJECTS = ["\u4E00\u628A\u4F1E", "\u534A\u5757\u86CB\u7CD5", "\u4E00\u5F20\u8F66\u7968", "\u4E00\u53EA\u505C\u6446\u7684\u949F", "\u4E00\u526F\u8033\u673A", "\u7EA2\u8272\u56F4\u5DFE", "\u4E00\u76C6\u7EFF\u841D", "\u4E00\u5F20\u65E7\u7167\u7247", "\u624B\u7535\u7B52", "\u8D2D\u7269\u5C0F\u7968", "\u4E00\u4E32\u94A5\u5319", "\u5F55\u97F3\u7B14", "\u4E00\u652F\u8721\u70DB", "\u4E00\u53F0\u76F8\u673A", "\u4E00\u53CC\u62D6\u978B", "\u96E8\u8863", "\u4E00\u652F\u7B1B\u5B50", "\u4F53\u6E29\u8BA1", "\u95F9\u949F", "\u7EB8\u98DE\u673A", "\u4E00\u888B\u76D0", "\u7A7A\u767D\u4FE1\u5C01"];
+var COMPOSE_TWISTS = ["\u4EBA\u7269\u8EAB\u4EFD\u4E0E\u8868\u9762\u8BA4\u77E5\u76F8\u53CD", "\u65F6\u95F4\u987A\u5E8F\u88AB\u8BFB\u53CD\u4E86", "\u300C\u4E3B\u89D2\u300D\u5176\u5B9E\u4E0D\u662F\u4EBA\u7C7B", "\u51FA\u4E8E\u5584\u610F\u7684\u4E3E\u52A8\u9020\u6210\u4E86\u8BEF\u4F1A", "\u5173\u952E\u7EBF\u7D22\u6765\u81EA\u67D0\u4E2A\u804C\u4E1A\u5E38\u8BC6", "\u591A\u4E2A\u5DE7\u5408\u53E0\u52A0\u9020\u6210\u53CD\u5E38\u7ED3\u679C", "\u4E00\u65B9\u5176\u5B9E\u4E00\u76F4\u5728\u4FDD\u62A4\u53E6\u4E00\u65B9", "\u4E8B\u4EF6\u53D1\u751F\u7684\u65F6\u95F4\u6216\u5730\u70B9\u4E0E\u60F3\u8C61\u4E0D\u540C", "\u770B\u4F3C\u5F02\u5E38\u5176\u5B9E\u662F\u4E00\u573A\u7CBE\u5FC3\u51C6\u5907", "\u89C6\u89C9\u6216\u542C\u89C9\u53D7\u9650\u9020\u6210\u7684\u8BEF\u5224"];
+var COMPOSE_DIFFICULTY_GUIDE = {
+  easy: "\u7B80\u5355\uFF1A\u56E0\u679C\u94FE 2\u20133 \u6B65\uFF0C6\u20138 \u4E2A\u662F/\u5426\u95EE\u9898\u5185\u53EF\u4EE5\u6478\u5230\u6838\u5FC3\uFF0C\u4E0D\u4F9D\u8D56\u51B7\u95E8\u77E5\u8BC6\u3002",
+  medium: "\u4E2D\u7B49\uFF1A\u56E0\u679C\u94FE 3\u20134 \u6B65\uFF0C\u5E26\u4E00\u4E2A\u660E\u663E\u7684\u8BA4\u77E5\u53CD\u8F6C\uFF0C\u9700\u8981 8\u201314 \u4E2A\u63D0\u95EE\u9010\u6B65\u903C\u8FD1\u3002",
+  hard: "\u70E7\u8111\uFF1A\u56E0\u679C\u94FE 4\u20135 \u6B65\uFF0C\u542B\u53CC\u91CD\u53CD\u8F6C\u6216\u89C6\u89D2\u8BEF\u5BFC\uFF0C\u4F46\u4ECD\u987B\u80FD\u88AB\u300C\u662F/\u4E0D\u662F\u300D\u9010\u5C42\u63A8\u51FA\uFF0C\u4E14\u65E0\u9700\u4EFB\u4F55\u8D85\u81EA\u7136\u8BBE\u5B9A\u3002"
+};
+function buildSoupComposeBrief(setup, history, seed) {
+  const random = seededRandom3((seed ^ 1540483477) >>> 0);
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const recent = [...history].sort((a, b) => b.at - a.at).slice(0, 24).map((item) => `\u300A${item.title}\u300B${item.gist}`);
+  const builtin = BUILTIN_SOUP_PUZZLES.map((item) => `\u300A${item.title}\u300B`);
+  return {
+    theme: setup.aiPuzzleTheme?.trim() || void 0,
+    difficulty: setup.aiPuzzleDifficulty ?? "medium",
+    seeds: `\u573A\u666F\u300C${pick(COMPOSE_SCENES)}\u300D \xB7 \u5173\u952E\u7269\u4EF6\u300C${pick(COMPOSE_OBJECTS)}\u300D \xB7 \u53CD\u8F6C\u7C7B\u578B\u300C${pick(COMPOSE_TWISTS)}\u300D`,
+    avoid: [...recent, ...builtin]
+  };
+}
+function createSoupGame(setup, seed = (Date.now() ^ Math.floor(Math.random() * 2147483647)) >>> 0, history = []) {
   const random = seededRandom3(seed);
   const detectiveCount = setup.detectiveCount;
   const neededAiDetectives = detectiveCount - (setup.includeHuman ? 1 : 0);
@@ -5072,7 +5474,19 @@ function createSoupGame(setup, seed = (Date.now() ^ Math.floor(Math.random() * 2
     throw new Error(`\u6D77\u9F9F\u6C64\u9700\u8981 1 \u4E2A\u6C64\u4E3B\u6A21\u578B + \u81F3\u5C11 ${neededAiDetectives} \u4E2A\u4FA6\u63A2\u6A21\u578B`);
   }
   let puzzle;
-  if (setup.puzzleId === "custom" && setup.customSurface?.trim() && setup.customTruth?.trim()) {
+  let composeBrief;
+  if (setup.puzzleId === "ai_host") {
+    composeBrief = buildSoupComposeBrief(setup, history, seed);
+    puzzle = {
+      id: "ai-host",
+      title: "AI \u73B0\u573A\u51FA\u9898",
+      difficulty: composeBrief.difficulty,
+      surface: "",
+      truth: "",
+      keyClues: [],
+      aiGenerated: true
+    };
+  } else if (setup.puzzleId === "custom" && setup.customSurface?.trim() && setup.customTruth?.trim()) {
     puzzle = {
       id: "custom",
       title: "\u81EA\u5B9A\u4E49\u6D77\u9F9F\u6C64",
@@ -5083,7 +5497,7 @@ function createSoupGame(setup, seed = (Date.now() ^ Math.floor(Math.random() * 2
     };
   } else {
     const exact = BUILTIN_SOUP_PUZZLES.find((item) => item.id === setup.puzzleId);
-    puzzle = structuredClone(exact ?? BUILTIN_SOUP_PUZZLES[Math.floor(random() * BUILTIN_SOUP_PUZZLES.length)]);
+    puzzle = structuredClone(exact ?? RANDOM_SOUP_PUZZLES[Math.floor(random() * RANDOM_SOUP_PUZZLES.length)]);
   }
   const humanSeat = setup.includeHuman ? setup.humanSeat > 0 && setup.humanSeat <= detectiveCount ? setup.humanSeat : Math.floor(random() * detectiveCount) + 1 : void 0;
   const participants = [
@@ -5120,6 +5534,7 @@ function createSoupGame(setup, seed = (Date.now() ^ Math.floor(Math.random() * 2
     phaseId: soupId("soup-phase"),
     seed,
     puzzle,
+    composeBrief,
     participants,
     events: [],
     bindings: {},
@@ -5185,6 +5600,55 @@ function parseSoupDetectiveTurn(text) {
 }
 function escapeSoupText(text) {
   return text.replace(/\[\[(?:VERDICT|ACTION)[^\]]*\]\]/gi, (token) => token.replaceAll("[", "\uFF3B").replaceAll("]", "\uFF3D")).replace(/\[(SOUP RULES|PUZZLE SURFACE|SECRET TRUTH|QA TIMELINE|CURRENT TURN|FORMAT REPAIR)([^\]]*)\]/gi, "\uFF3B$1$2\uFF3D");
+}
+function buildSoupComposePrompt(game, correction) {
+  const brief = game.composeBrief;
+  const difficulty = brief?.difficulty ?? "medium";
+  const avoid = (brief?.avoid ?? []).slice(0, 60).map((line, index) => `${index + 1}. ${escapeSoupText(line)}`).join("\n");
+  return [
+    "[SOUP RULES - \u4F60\u662F\u6D77\u9F9F\u6C64\u4E3B\u6301\u4EBA\uFF08\u6C64\u4E3B\uFF09\uFF0C\u672C\u5C40\u5F00\u59CB\u524D\u8BF7\u5148\u4E3A\u5927\u5BB6\u539F\u521B\u4E00\u9053\u5168\u65B0\u7684\u6D77\u9F9F\u6C64]",
+    "\u4F60\u8981\u540C\u65F6\u8BBE\u8BA1\u300C\u6C64\u9762\u300D\uFF08\u516C\u5F00\u7ED9\u4FA6\u63A2\u7684\u8C1C\u9762\uFF09\u548C\u300C\u6C64\u5E95\u300D\uFF08\u53EA\u6709\u4F60\u77E5\u9053\u7684\u5B8C\u6574\u771F\u76F8\uFF09\u3002\u4E4B\u540E\u4F60\u4F1A\u4F5C\u4E3A\u6C64\u4E3B\uFF0C\u5BF9\u7167\u4F60\u81EA\u5DF1\u5199\u7684\u6C64\u5E95\u56DE\u7B54\u4FA6\u63A2\u7684\u63D0\u95EE\uFF0C\u6240\u4EE5\u8BF7\u628A\u6545\u4E8B\u8BBE\u8BA1\u5F97\u903B\u8F91\u4E25\u5BC6\u3001\u6CA1\u6709\u6F0F\u6D1E\u3002",
+    "",
+    "[\u8BBE\u8BA1\u8981\u6C42]",
+    `- \u96BE\u5EA6\uFF1A${COMPOSE_DIFFICULTY_GUIDE[difficulty]}`,
+    brief?.theme ? `- \u9898\u6750\u504F\u597D\uFF1A${escapeSoupText(brief.theme)}` : "- \u9898\u6750\u504F\u597D\uFF1A\u4E0D\u9650\uFF0C\u6E29\u60C5\u3001\u60AC\u7591\u3001\u8352\u8BDE\u3001\u8111\u6D1E\u7686\u53EF\uFF0C\u907F\u514D\u8FC7\u5EA6\u8840\u8165\u730E\u5947\u3002",
+    brief?.seeds ? `- \u521B\u610F\u79CD\u5B50\uFF08\u4EC5\u4F5C\u7075\u611F\uFF0C\u53EF\u81EA\u7531\u53D6\u820D\u6216\u6539\u7F16\uFF09\uFF1A${escapeSoupText(brief.seeds)}` : null,
+    "- \u5FC5\u987B\u662F\u539F\u521B\u6545\u4E8B\uFF1A\u4E0D\u5F97\u4F7F\u7528\u4EFB\u4F55\u6D41\u4F20\u5DF2\u4E45\u7684\u7ECF\u5178\u6D77\u9F9F\u6C64\uFF08\u4F8B\u5982\uFF1A\u6D77\u9F9F\u6C64\u539F\u9898\u3001\u6551\u751F\u8247/\u70ED\u6C14\u7403\u62BD\u7B7E\u3001\u54D1\u5DF4\u4E70\u9488\u3001\u96A7\u9053\u91CC\u7684\u76F2\u4EBA\u624B\u672F\u3001\u706F\u5854\u7184\u706F\u3001\u9152\u5427\u91CC\u6253\u55DD\u8981\u6C34\u7B49\uFF09\uFF0C\u4E5F\u4E0D\u8981\u5BF9\u5B83\u4EEC\u6362\u76AE\u6539\u7F16\u3002",
+    "- \u6C64\u9762 1\u20133 \u53E5\uFF0C\u53EA\u63CF\u8FF0\u4E00\u4E2A\u53CD\u5E38\u7684\u7ED3\u679C\u6216\u573A\u666F\uFF0C\u4E0D\u5F97\u900F\u9732\u6C64\u5E95\u91CC\u7684\u5173\u952E\u4FE1\u606F\uFF0C\u4E5F\u4E0D\u8981\u628A\u7B54\u6848\u85CF\u5728\u63AA\u8F9E\u91CC\u3002",
+    "- \u6C64\u5E95\u662F\u5B8C\u6574\u7684\u56E0\u679C\u94FE\uFF0880\u2013300 \u5B57\uFF09\uFF0C\u80FD\u88AB\u300C\u662F / \u4E0D\u662F / \u662F\u4E5F\u4E0D\u662F / \u65E0\u5173\u300D\u9010\u6B65\u63A8\u7406\u51FA\u6765\uFF0C\u4E0D\u9700\u8981\u8D85\u81EA\u7136\u8BBE\u5B9A\u6216\u51B7\u95E8\u4E13\u4E1A\u77E5\u8BC6\u3002",
+    "- \u6838\u5FC3\u8981\u7D20 3\u20135 \u6761\uFF0C\u662F\u4FA6\u63A2\u5FC5\u987B\u8BF4\u4E2D\u624D\u7B97\u300C\u7834\u6848\u300D\u7684\u5173\u952E\u70B9\u3002",
+    avoid ? `
+[\u73A9\u5BB6\u5DF2\u7ECF\u73A9\u8FC7 / \u7981\u6B62\u91CD\u590D\u7684\u9898\u76EE\uFF08\u4E0D\u8981\u51FA\u540C\u6837\u6216\u76F8\u4F3C\u7684\u6545\u4E8B\uFF09]
+${avoid}` : null,
+    "",
+    "[\u8F93\u51FA\u683C\u5F0F - \u4E25\u683C\u9075\u5B88]",
+    "\u53EA\u8F93\u51FA\u4E0B\u9762\u56DB\u4E2A\u6807\u7B7E\uFF0C\u6807\u7B7E\u5916\u7684\u4EFB\u4F55\u6587\u5B57\u90FD\u4F1A\u88AB\u4E22\u5F03\u3002\u6C64\u5E95\u53EA\u5141\u8BB8\u51FA\u73B0\u5728 TRUTH \u6807\u7B7E\u91CC\u3002",
+    "[[TITLE: \u9898\u76EE\u540D\uFF0C12 \u5B57\u4EE5\u5185\uFF0C\u4E0D\u5267\u900F]]",
+    "[[SURFACE: \u6C64\u9762\u5185\u5BB9]]",
+    "[[TRUTH: \u6C64\u5E95\u5B8C\u6574\u771F\u76F8]]",
+    "[[KEYS: \u6838\u5FC3\u8981\u7D201 | \u6838\u5FC3\u8981\u7D202 | \u6838\u5FC3\u8981\u7D203]]",
+    correction ? `
+[FORMAT REPAIR]
+\u4E0A\u4E00\u6B21\u7684\u56DE\u590D\u65E0\u6CD5\u4F7F\u7528\uFF1A${escapeSoupText(correction)}\u3002\u8BF7\u91CD\u65B0\u5B8C\u6574\u8F93\u51FA\u56DB\u4E2A\u6807\u7B7E\u3002` : null
+  ].filter((line) => line !== null).join("\n").trim();
+}
+function readComposeTag(text, tag) {
+  const match = new RegExp(`\\[\\[\\s*${tag}\\s*[:\uFF1A]\\s*([\\s\\S]*?)\\s*\\]\\]`, "i").exec(text);
+  return match ? match[1].trim() : "";
+}
+function parseSoupComposeReply(text) {
+  const surface = readComposeTag(text, "SURFACE");
+  const truth = readComposeTag(text, "TRUTH");
+  if (!surface) return { ok: false, error: "\u7F3A\u5C11 [[SURFACE: \u2026]] \u6C64\u9762\u6807\u7B7E" };
+  if (!truth) return { ok: false, error: "\u7F3A\u5C11 [[TRUTH: \u2026]] \u6C64\u5E95\u6807\u7B7E" };
+  if (surface.length < 8) return { ok: false, error: "\u6C64\u9762\u8FC7\u77ED" };
+  if (surface.length > 600) return { ok: false, error: "\u6C64\u9762\u8FC7\u957F\uFF0C\u8BF7\u63A7\u5236\u5728 3 \u53E5\u4EE5\u5185" };
+  if (truth.length < 30) return { ok: false, error: "\u6C64\u5E95\u8FC7\u77ED\uFF0C\u9700\u8981\u5199\u51FA\u5B8C\u6574\u56E0\u679C\u94FE" };
+  if (truth.length > 2500) return { ok: false, error: "\u6C64\u5E95\u8FC7\u957F" };
+  if (surface.replace(/\s+/g, "") === truth.replace(/\s+/g, "")) return { ok: false, error: "\u6C64\u9762\u4E0E\u6C64\u5E95\u4E0D\u80FD\u76F8\u540C" };
+  const title = readComposeTag(text, "TITLE").replace(/[《》\n]/g, "").slice(0, 20) || "\u65E0\u540D\u4E4B\u6C64";
+  const keyClues = readComposeTag(text, "KEYS").split(/[|｜；;\n]+/).map((item) => item.replace(/^\s*(?:\d+[.、)]|[-*])\s*/, "").trim()).filter(Boolean).slice(0, 6);
+  return { ok: true, title, surface, truth, keyClues };
 }
 function buildSoupDetectivePrompt(game, seat, finalAttempt = false) {
   const history = game.events.filter((e) => e.visibility.type === "public" && (e.type === "question" || e.type === "verdict" || e.type === "solve_attempt")).slice(-40).map((e) => {
@@ -5252,11 +5716,44 @@ function setPhase2(game, phase) {
   game.pendingHumanAction = void 0;
   game.updatedAt = Date.now();
 }
+var MAX_PUZZLE_HISTORY = 80;
+function recordPuzzleHistory(state, title, surface) {
+  state.soupPuzzleHistory ??= [];
+  const gist = surface.replace(/\s+/g, " ").slice(0, 40);
+  if (state.soupPuzzleHistory.some((item) => item.title === title && item.gist === gist)) return;
+  state.soupPuzzleHistory.push({ title, gist, at: Date.now() });
+  if (state.soupPuzzleHistory.length > MAX_PUZZLE_HISTORY) {
+    state.soupPuzzleHistory = state.soupPuzzleHistory.slice(-MAX_PUZZLE_HISTORY);
+  }
+}
+function fallbackBuiltinPuzzle(game, state) {
+  const played = new Set((state.soupPuzzleHistory ?? []).map((item) => item.title));
+  const fresh = RANDOM_SOUP_PUZZLES.filter((item) => !played.has(item.title));
+  const pool = fresh.length ? fresh : RANDOM_SOUP_PUZZLES;
+  return structuredClone(pool[game.seed % pool.length]);
+}
 function nextStep4(game) {
   if (game.status !== "running" || game.pendingTurn || game.pendingHumanAction || game.winner) return { waiting: true };
   const detectives = soupDetectiveSeats(game);
   const host = soupParticipantBySeat(game, 0);
   if (!host?.providerId) throw new Error("\u6C64\u4E3B\u7F3A\u5C11 AI \u6A21\u578B\u914D\u7F6E");
+  if (game.phase === "host_compose") {
+    const pending = {
+      operationId: soupId("soup-op"),
+      turnId: soupId("soup-turn"),
+      playerId: host.id,
+      seat: 0,
+      provider: host.providerId,
+      phaseId: game.phaseId,
+      kind: "host_compose",
+      prompt: buildSoupComposePrompt(game),
+      retryCount: 0,
+      startedAt: Date.now(),
+      phase: "preparing"
+    };
+    game.pendingTurn = pending;
+    return { pending, changed: true };
+  }
   if (game.phase === "question" || game.phase === "final_solve") {
     const finalMode = game.phase === "final_solve";
     const seat = detectives[game.detectiveCursor % detectives.length];
@@ -5382,7 +5879,8 @@ function createSoupEngine(bridge) {
   }
   async function createGame(setup) {
     if (!providerById[setup.hostProviderId]?.enabled) throw new Error("\u8BF7\u9009\u62E9\u53EF\u7528\u7684\u6C64\u4E3B\u6A21\u578B");
-    const game = createSoupGame(setup);
+    const history = (await loadState()).soupPuzzleHistory ?? [];
+    const game = createSoupGame(setup, void 0, history);
     await mutatePersistedState((state) => {
       state.soupGames.push(game);
       state.activeSoupGameId = game.id;
@@ -5422,11 +5920,17 @@ function createSoupEngine(bridge) {
       for (const b of bindings) game.bindings[b.playerId] = { provider: b.provider, tabId: b.binding.tabId, conversationUrl: b.binding.conversationUrl };
       game.status = "running";
       game.lastError = void 0;
-      addSoupEvent(game, "surface", `\u3010\u6C64\u9762 \xB7 ${game.puzzle.title}\u3011
+      if (game.puzzle.aiGenerated && !game.puzzle.surface) {
+        addSoupEvent(game, "notice", `\u{1F3A9} \u6C64\u4E3B\uFF08${providerById[game.participants[0].providerId]?.label ?? "\u6C64\u4E3B"}\uFF09\u6B63\u5728\u6784\u601D\u4E00\u9053\u5168\u65B0\u7684\u539F\u521B\u8C1C\u9898\u2026`);
+        setPhase2(game, "host_compose");
+      } else {
+        addSoupEvent(game, "surface", `\u3010\u6C64\u9762 \xB7 ${game.puzzle.title}\u3011
 ${game.puzzle.surface}`);
-      addSoupEvent(game, "truth_reveal", `\u3010\u6C64\u4E3B\u79D8\u5BC6\u6C64\u5E95\u3011
+        addSoupEvent(game, "truth_reveal", `\u3010\u6C64\u4E3B\u79D8\u5BC6\u6C64\u5E95\u3011
 ${game.puzzle.truth}`, { visibility: { type: "host" } });
-      setPhase2(game, "question");
+        recordPuzzleHistory(state, game.puzzle.title, game.puzzle.surface);
+        setPhase2(game, "question");
+      }
     });
     notify3(gameId);
     await scheduleAdvance(gameId);
@@ -5535,6 +6039,47 @@ ${game.puzzle.truth}`, { visibility: { type: "host" } });
         if (event.tabId) {
           cur.bindings[pending.playerId] = { provider: pending.provider, tabId: event.tabId, conversationUrl: event.url || cur.bindings[pending.playerId]?.conversationUrl };
         }
+        if (pending.kind === "host_compose") {
+          const composed = parseSoupComposeReply(event.text ?? "");
+          if (!composed.ok) {
+            if (pending.retryCount < 1) {
+              retryTurn = {
+                ...pending,
+                operationId: soupId("soup-op"),
+                turnId: soupId("soup-turn"),
+                prompt: buildSoupComposePrompt(cur, composed.error),
+                retryCount: pending.retryCount + 1,
+                startedAt: Date.now(),
+                phase: "preparing",
+                responseStartedAt: void 0,
+                responseLastActivityAt: void 0,
+                submissionUnconfirmedAt: void 0
+              };
+              cur.pendingTurn = structuredClone(retryTurn);
+              return;
+            }
+            cur.puzzle = fallbackBuiltinPuzzle(cur, next);
+            addSoupEvent(cur, "notice", `\u6C64\u4E3B\u672A\u80FD\u6309\u683C\u5F0F\u51FA\u9898\uFF08${composed.error}\uFF09\uFF0C\u672C\u5C40\u6539\u7528\u9898\u5E93\u300A${cur.puzzle.title}\u300B\u3002`);
+          } else {
+            cur.puzzle = {
+              id: `ai-${cur.id}`,
+              title: composed.title,
+              difficulty: cur.composeBrief?.difficulty ?? "medium",
+              surface: composed.surface,
+              truth: composed.truth,
+              keyClues: composed.keyClues,
+              aiGenerated: true
+            };
+          }
+          cur.title = `\u6D77\u9F9F\u6C64\u300A${cur.puzzle.title}\u300B\xB7 ${new Date(cur.createdAt).toLocaleString("zh-CN", { hour12: false })}`;
+          addSoupEvent(cur, "surface", `\u3010\u6C64\u9762 \xB7 ${cur.puzzle.title}\u3011
+${cur.puzzle.surface}`);
+          addSoupEvent(cur, "truth_reveal", `\u3010\u6C64\u4E3B\u79D8\u5BC6\u6C64\u5E95\u3011
+${cur.puzzle.truth}`, { visibility: { type: "host" } });
+          recordPuzzleHistory(next, cur.puzzle.title, cur.puzzle.surface);
+          setPhase2(cur, "question");
+          return;
+        }
         if (pending.kind === "question" || pending.kind === "final_solve") {
           const parsed = parseSoupDetectiveTurn(event.text ?? "");
           const isSolve = pending.kind === "final_solve" || parsed.isSolveAttempt;
@@ -5623,6 +6168,7 @@ ${cur.puzzle.truth}`);
     const tabs = await mutatePersistedState((state) => {
       const game = gameById4(state, gameId);
       if (game.status === "running" || game.status === "waiting_human" || game.pendingTurn) throw new Error("\u8BF7\u5148\u4E2D\u65AD\u6B63\u5728\u8FD0\u884C\u7684\u6D77\u9F9F\u6C64\u5BF9\u5C40");
+      archiveGameForLeaderboard(state, "soup", game);
       const ids = [...new Set(Object.values(game.bindings).map((b) => b.tabId))];
       state.soupGames = state.soupGames.filter((item) => item.id !== gameId);
       if (state.activeSoupGameId === gameId) state.activeSoupGameId = void 0;
@@ -5767,7 +6313,10 @@ var providerContentScripts = {
   gemini: "content/gemini.js",
   grok: "content/grok.js",
   wenxin: "content/wenxin.js",
-  minimax: "content/minimax.js"
+  minimax: "content/minimax.js",
+  workbuddy: "content/workbuddy.js",
+  qwenwork: "content/qwenwork.js",
+  yuanbao: "content/yuanbao.js"
 };
 var COMMAND_QUEUE_KEY = "multiAiRoundtableCommandQueueV1";
 var COMMAND_ALARM_PREFIX = "multi-ai-command:";
@@ -5782,12 +6331,15 @@ var ORPHAN_OP_PREFIXES = [
   "multiAiRoundtableDoubao:",
   "multiAiRoundtableKimi:",
   "multiAiRoundtableWenxin:",
-  "multiAiRoundtableMinimax:"
+  "multiAiRoundtableMinimax:",
+  "multiAiRoundtableWorkbuddy:",
+  "multiAiRoundtableQwenwork:"
 ];
 var lastProviderActivity = /* @__PURE__ */ new Map();
 var sendingOperations = /* @__PURE__ */ new Set();
 var lastPrivateFocusPulseAt = 0;
-var PRIVATE_FOCUS_PULSE_COOLDOWN_MS = 25e3;
+var PRIVATE_FOCUS_PULSE_COOLDOWN_MS = 45e3;
+var PRIVATE_FOCUS_STALL_THRESHOLD_MS = 45e3;
 var wakeQueue = Promise.resolve();
 var watchdogRunning = false;
 var commandInFlight = /* @__PURE__ */ new Set();
@@ -5895,12 +6447,15 @@ function assertExtensionUiSender(sender) {
     throw new Error("\u53EA\u6709\u6269\u5C55\u63A7\u5236\u53F0\u9875\u9762\u53EF\u4EE5\u6267\u884C\u6B64\u64CD\u4F5C");
   }
 }
+function needsForcedFramePump(provider) {
+  return provider === "doubao" || provider === "minimax" || provider === "workbuddy" || provider === "qwenwork";
+}
 function queuePageFramePump(tabId, action) {
   const task = (framePumpQueues.get(tabId) ?? Promise.resolve()).catch(() => void 0).then(async () => {
     if (action === "stop") {
       const state = await loadState();
       const provider = framePumpTabs.get(tabId);
-      const enabled = state.settings.replyAcceleration !== false || provider === "doubao" || provider === "minimax" || await isGameBoundTab(tabId);
+      const enabled = state.settings.replyAcceleration !== false || needsForcedFramePump(provider) || await isGameBoundTab(tabId);
       const conversationNeeds = enabled && state.conversations.some((session) => Object.values(session.pendingOperations ?? {}).some((operation) => operation.provider === provider && operation.phase === "preparing" || session.bindings[operation.provider]?.tabId === tabId));
       const gameNeeds = enabled && allGamePendingRecords(state).some((op) => op.provider === provider && op.phase === "preparing" || op.tabId === tabId);
       if (conversationNeeds || gameNeeds) return;
@@ -5915,7 +6470,7 @@ function queuePageFramePump(tabId, action) {
   return task;
 }
 async function startPageFramePump(tabId, provider) {
-  if (!replyAccelerationEnabled && provider !== "doubao" && provider !== "minimax" && !await isGameBoundTab(tabId)) return;
+  if (!replyAccelerationEnabled && !needsForcedFramePump(provider) && !await isGameBoundTab(tabId)) return;
   framePumpTabs.set(tabId, provider);
   await queuePageFramePump(tabId, "start").catch(() => void 0);
 }
@@ -6019,17 +6574,32 @@ async function recoverQueuedCommands() {
     await chrome.alarms.create(`${COMMAND_ALARM_PREFIX}${command.id}`, { when: Date.now() + 100 });
   }
 }
-async function findProviderTab(provider, preferredTabId) {
+async function findProviderTabs(provider, preferredTabId) {
+  const found = [];
+  const seen = /* @__PURE__ */ new Set();
   if (preferredTabId) {
     try {
       const tab = await chrome.tabs.get(preferredTabId);
-      if (tab.id && tab.url && providerById[provider].urlPatterns?.some((pattern) => matchPattern(tab.url, pattern))) return tab;
+      if (tab.id && tab.url && providerById[provider].urlPatterns?.some((pattern) => matchPattern(tab.url, pattern))) {
+        found.push(tab);
+        seen.add(tab.id);
+      }
     } catch {
     }
   }
   const patterns = providerById[provider].urlPatterns ?? [];
   const tabs = await chrome.tabs.query({ url: patterns });
-  return tabs.find((tab) => tab.id) ?? null;
+  for (const tab of tabs) {
+    if (tab.id && !seen.has(tab.id)) {
+      found.push(tab);
+      seen.add(tab.id);
+    }
+  }
+  return found;
+}
+async function findProviderTab(provider, preferredTabId) {
+  const tabs = await findProviderTabs(provider, preferredTabId);
+  return tabs[0] ?? null;
 }
 var qaTabTail = Promise.resolve();
 async function isQaUngroupedTab(tabId) {
@@ -6265,10 +6835,12 @@ function isNavigationChannelClosed(error) {
 }
 async function sendProviderMessage(tabId, provider, message, timeoutMs) {
   const deliver = async () => {
+    const gameBound = await isGameBoundTab(tabId);
     if (message && typeof message === "object") message = {
       ...message,
       replyAcceleration: replyAccelerationEnabled,
-      pageFramePump: replyAccelerationEnabled || provider === "doubao" || provider === "minimax" || await isGameBoundTab(tabId)
+      privateGame: message.privateGame ?? gameBound,
+      pageFramePump: replyAccelerationEnabled || needsForcedFramePump(provider) || gameBound
     };
     try {
       return await chrome.tabs.sendMessage(tabId, message);
@@ -6307,7 +6879,7 @@ async function temporarilyWakeProviderTab(tabId) {
     }
   }
   await chrome.tabs.update(tabId, { active: true, autoDiscardable: false });
-  if (target.windowId !== void 0 && focusedWindow?.id !== target.windowId) {
+  if (target.windowId !== void 0 && focusedWindow?.id !== void 0 && focusedWindow.id !== target.windowId) {
     await chrome.windows.update(target.windowId, { focused: true });
   }
   return async () => {
@@ -6406,17 +6978,32 @@ async function syncProviderWatchdogNow() {
       async (tabId) => chrome.tabs.sendMessage(tabId, {
         type: "PROVIDER_CONFIG",
         replyAcceleration: replyAccelerationEnabled,
-        pageFramePump: replyAccelerationEnabled || framePumpTabs.get(tabId) === "doubao" || framePumpTabs.get(tabId) === "minimax" || await isGameBoundTab(tabId)
+        pageFramePump: replyAccelerationEnabled || needsForcedFramePump(framePumpTabs.get(tabId)) || await isGameBoundTab(tabId)
       })
     ));
   }
   await foregroundReplies.sync(state).catch(() => void 0);
-  const activeGameTabs = new Set(gameRecords.map((op) => op.tabId).filter((tabId) => typeof tabId === "number"));
+  const runningGameBindings = [
+    ...state.werewolfGames.filter((g) => g.status === "running").flatMap((g) => Object.values(g.bindings)),
+    ...state.clocktowerGames.filter((g) => g.status === "running").flatMap((g) => Object.values(g.bindings)),
+    ...(state.undercoverGames ?? []).filter((g) => g.status === "running").flatMap((g) => Object.values(g.bindings)),
+    ...(state.soupGames ?? []).filter((g) => g.status === "running").flatMap((g) => Object.values(g.bindings))
+  ];
+  const activeGameTabs = new Set([
+    ...gameRecords.map((op) => op.tabId),
+    ...runningGameBindings.map((b) => b.tabId)
+  ].filter((tabId) => typeof tabId === "number"));
+  await closeFinishedPrivateGamePages(classifyPrivateGameTabs([
+    ...state.werewolfGames,
+    ...state.clocktowerGames,
+    ...state.undercoverGames ?? [],
+    ...state.soupGames ?? []
+  ])).catch(console.error);
   await releaseInactivePrivateGamePages(activeGameTabs);
   for (const [tabId, provider] of framePumpTabs) {
     const conversationNeeded = state.conversations.some((session) => Object.values(session.pendingOperations ?? {}).some((operation) => operation.provider === provider && (operation.phase === "preparing" || session.bindings[provider]?.tabId === tabId)));
     const gameNeeded = gameRecords.some((op) => op.provider === provider && (op.phase === "preparing" || op.tabId === tabId));
-    const needed = (replyAccelerationEnabled || provider === "doubao" || provider === "minimax" || await isGameBoundTab(tabId)) && (conversationNeeded || gameNeeded);
+    const needed = (replyAccelerationEnabled || needsForcedFramePump(provider) || await isGameBoundTab(tabId)) && (conversationNeeded || gameNeeded);
     if (!needed) {
       await queuePageFramePump(tabId, "stop").catch(() => void 0);
     }
@@ -6464,7 +7051,7 @@ async function gameTerminalRecovering(operationId, provider, tabId) {
   return routeProviderEvent({ ...journal, tabId }).catch(() => false);
 }
 async function pulseStalledPrivateReply(operationId, tabId, provider, lastActivityAt) {
-  if (Date.now() - lastActivityAt < 12e3 || Date.now() - lastPrivateFocusPulseAt < PRIVATE_FOCUS_PULSE_COOLDOWN_MS) return;
+  if (Date.now() - lastActivityAt < PRIVATE_FOCUS_STALL_THRESHOLD_MS || Date.now() - lastPrivateFocusPulseAt < PRIVATE_FOCUS_PULSE_COOLDOWN_MS) return;
   const state = await loadState();
   const bound = allGamePendingRecords(state).some(
     (turn) => turn.operationId === operationId && turn.provider === provider && turn.tabId === tabId
@@ -6841,12 +7428,26 @@ async function acceleratePendingReplies() {
     await replayPendingTerminalEvents(state);
     await foregroundReplies.sync(await loadState()).catch(() => void 0);
     const privateTargets = allGamePendingRecords(state);
-    await Promise.allSettled(privateTargets.map(async ({ tabId, provider }) => {
+    await Promise.allSettled(privateTargets.map(async (op) => {
+      const { tabId, provider, operationId, phase } = op;
       if (!tabId || !await isManagedTab(tabId, provider)) return;
       await preparePrivateGamePage(tabId, provider, false);
       await startPageFramePump(tabId, provider);
+      if (phase === "preparing" || sendingOperations.has(operationId)) return;
+      const idleMs = Date.now() - gameReplyTiming(op, lastProviderActivity.get(operationId)).lastActivityAt;
+      let timer;
+      try {
+        await Promise.race([
+          sendProviderMessage(tabId, provider, { type: "PROVIDER_CHECK", operationId, tryFinalize: idleMs >= 15e3 }),
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, 2500);
+          })
+        ]);
+      } finally {
+        if (timer !== void 0) clearTimeout(timer);
+      }
     }));
-    const stalled = privateTargets.find((op) => op.tabId && op.phase === "active" && !sendingOperations.has(op.operationId) && Date.now() - gameReplyTiming(op, lastProviderActivity.get(op.operationId)).lastActivityAt >= 12e3);
+    const stalled = privateTargets.find((op) => op.tabId && op.phase === "active" && !sendingOperations.has(op.operationId) && Date.now() - gameReplyTiming(op, lastProviderActivity.get(op.operationId)).lastActivityAt >= PRIVATE_FOCUS_STALL_THRESHOLD_MS);
     if (stalled?.tabId) {
       await pulseStalledPrivateReply(
         stalled.operationId,
@@ -6974,8 +7575,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const state = await loadState();
       const conversationNeeded = state.conversations.some((session) => Object.values(session.pendingOperations ?? {}).some((operation) => operation.provider === provider && (operation.phase === "preparing" || session.bindings[provider]?.tabId === tabId)));
       const gameNeeded = allGamePendingRecords(state).some((op) => op.provider === provider && (op.phase === "preparing" || op.tabId === tabId));
-      if (conversationNeeded || gameNeeded || await isPrivateGameTab(tabId, provider)) await startPageFramePump(tabId, provider);
-      return { success: true };
+      const privateGame = await isGameBoundTab(tabId);
+      if (conversationNeeded || gameNeeded || privateGame) await startPageFramePump(tabId, provider);
+      return { success: true, privateGame };
     }
     if (message?.type === "WAKE_PROVIDER_OPERATION") {
       if (!sender.tab?.id) throw new Error("\u4EC5\u5F53\u524D AI \u7F51\u9875\u53EF\u4EE5\u8BF7\u6C42\u5524\u9192");
@@ -7002,37 +7604,55 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case "GET_PROVIDER_STATUS": {
         const providers = message.providers;
         const statuses = await Promise.all(providers.map(async (provider) => {
-          const tab = await findProviderTab(provider);
-          if (!tab?.id) return { provider, state: "unknown", connected: false, reason: "\u7F51\u9875\u672A\u6253\u5F00" };
-          try {
-            const response = await Promise.race([
-              sendProviderMessage(tab.id, provider, { type: "PROVIDER_PING" }),
-              new Promise((resolve) => setTimeout(() => resolve(void 0), 2500))
-            ]);
-            const ready = response?.success === true;
-            return {
-              provider,
-              state: ready ? "ready" : "error",
-              connected: true,
-              tabId: tab.id,
-              url: tab.url,
-              reason: ready ? void 0 : "\u672A\u68C0\u6D4B\u5230\u53EF\u7528\u8F93\u5165\u6846\uFF0C\u53EF\u80FD\u672A\u767B\u5F55\u3001\u4ECD\u5728\u52A0\u8F7D\u6216\u5904\u4E8E\u9A8C\u8BC1\u9875\u9762"
-            };
-          } catch (error) {
-            return {
-              provider,
-              state: "error",
-              connected: true,
-              tabId: tab.id,
-              url: tab.url,
-              reason: error instanceof Error ? error.message : String(error)
-            };
+          const tabs = (await findProviderTabs(provider)).filter((tab) => Boolean(tab.id));
+          if (!tabs.length) return { provider, state: "unknown", connected: false, reason: "\u7F51\u9875\u672A\u6253\u5F00" };
+          const nonGameTabs = [];
+          for (const candidate of tabs) {
+            if (candidate.id && !await isPrivateGameTab(candidate.id, provider)) nonGameTabs.push(candidate);
           }
+          const orderedTabs = nonGameTabs.length ? nonGameTabs : tabs;
+          let fallbackError;
+          for (const tab of orderedTabs.slice(0, 4)) {
+            try {
+              const response = await Promise.race([
+                sendProviderMessage(tab.id, provider, { type: "PROVIDER_PING" }),
+                new Promise((resolve) => setTimeout(() => resolve(void 0), 2500))
+              ]);
+              if (response?.success === true) {
+                return { provider, state: "ready", connected: true, tabId: tab.id, url: tab.url };
+              }
+              fallbackError ??= { tab, reason: "\u672A\u68C0\u6D4B\u5230\u53EF\u7528\u8F93\u5165\u6846\uFF0C\u53EF\u80FD\u672A\u767B\u5F55\u3001\u4ECD\u5728\u52A0\u8F7D\u6216\u5904\u4E8E\u9A8C\u8BC1\u9875\u9762" };
+            } catch (error) {
+              fallbackError ??= { tab, reason: error instanceof Error ? error.message : String(error) };
+            }
+          }
+          return {
+            provider,
+            state: "error",
+            connected: true,
+            tabId: fallbackError?.tab.id ?? orderedTabs[0].id,
+            url: fallbackError?.tab.url ?? orderedTabs[0].url,
+            reason: fallbackError?.reason ?? "\u672A\u68C0\u6D4B\u5230\u53EF\u7528\u8F93\u5165\u6846"
+          };
         }));
         return { success: true, statuses };
       }
       case "OPEN_PROVIDER": {
-        const tab = await ensureProviderTab(message.provider);
+        const provider = message.provider;
+        if (message.focus) {
+          const existing = (await findProviderTabs(provider))[0];
+          if (existing?.id) {
+            const updated = await chrome.tabs.update(existing.id, { active: true });
+            if (updated?.windowId !== void 0) await chrome.windows.update(updated.windowId, { focused: true }).catch(() => void 0);
+            return { success: true, tabId: existing.id, url: existing.url };
+          }
+          const homeUrl = providerById[provider]?.homeUrl;
+          if (!homeUrl) throw new Error(`${provider} \u5C1A\u672A\u63A5\u5165`);
+          const created = await chrome.tabs.create({ url: homeUrl, active: true });
+          if (created.id) await markManagedTab(created.id, provider);
+          return { success: true, tabId: created.id, url: created.url };
+        }
+        const tab = await ensureProviderTab(provider);
         return { success: true, tabId: tab.id, url: tab.url };
       }
       case "OPEN_FULLSCREEN": {

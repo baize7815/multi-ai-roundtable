@@ -1,6 +1,8 @@
-import type { ProviderId } from '../../shared/types';
-import { BUILTIN_SOUP_PUZZLES } from './puzzles';
+﻿import type { ProviderId, SoupPuzzleHistoryEntry } from '../../shared/types';
+import { BUILTIN_SOUP_PUZZLES, RANDOM_SOUP_PUZZLES } from './puzzles';
 import type {
+  SoupComposeBrief,
+  SoupDifficulty,
   SoupEvent,
   SoupGameSession,
   SoupParticipant,
@@ -31,9 +33,37 @@ export const SOUP_VERDICT_LABELS: Record<SoupVerdict, string> = {
   solved: '破案成功'
 };
 
+const COMPOSE_SCENES = ['深夜的便利店', '高铁站台', '小学教室', '老式公寓楼', '海边民宿', '医院走廊', '剧组片场', '图书馆闭馆后', '山间缆车', '婚礼现场', '跨国航班', '古玩店', '快递驿站', '健身房', '动物园', '考场', '菜市场', '天文台', '出租车后座', '网吧', '豆浆摊', '地下停车场', '音乐会后台', '渡轮甲板'];
+const COMPOSE_OBJECTS = ['一把伞', '半块蛋糕', '一张车票', '一只停摆的钟', '一副耳机', '红色围巾', '一盆绿萝', '一张旧照片', '手电筒', '购物小票', '一串钥匙', '录音笔', '一支蜡烛', '一台相机', '一双拖鞋', '雨衣', '一支笛子', '体温计', '闹钟', '纸飞机', '一袋盐', '空白信封'];
+const COMPOSE_TWISTS = ['人物身份与表面认知相反', '时间顺序被读反了', '「主角」其实不是人类', '出于善意的举动造成了误会', '关键线索来自某个职业常识', '多个巧合叠加造成反常结果', '一方其实一直在保护另一方', '事件发生的时间或地点与想象不同', '看似异常其实是一场精心准备', '视觉或听觉受限造成的误判'];
+const COMPOSE_DIFFICULTY_GUIDE: Record<SoupDifficulty, string> = {
+  easy: '简单：因果链 2–3 步，6–8 个是/否问题内可以摸到核心，不依赖冷门知识。',
+  medium: '中等：因果链 3–4 步，带一个明显的认知反转，需要 8–14 个提问逐步逼近。',
+  hard: '烧脑：因果链 4–5 步，含双重反转或视角误导，但仍须能被「是/不是」逐层推出，且无需任何超自然设定。'
+};
+
+export function buildSoupComposeBrief(
+  setup: Pick<SoupSetupSettings, 'aiPuzzleTheme' | 'aiPuzzleDifficulty'>,
+  history: SoupPuzzleHistoryEntry[],
+  seed: number
+): SoupComposeBrief {
+  const random = seededRandom((seed ^ 0x5bd1e995) >>> 0);
+  const pick = <T>(list: T[]): T => list[Math.floor(random() * list.length)];
+  const recent = [...history].sort((a, b) => b.at - a.at).slice(0, 24)
+    .map((item) => `《${item.title}》${item.gist}`);
+  const builtin = BUILTIN_SOUP_PUZZLES.map((item) => `《${item.title}》`);
+  return {
+    theme: setup.aiPuzzleTheme?.trim() || undefined,
+    difficulty: setup.aiPuzzleDifficulty ?? 'medium',
+    seeds: `场景「${pick(COMPOSE_SCENES)}」 · 关键物件「${pick(COMPOSE_OBJECTS)}」 · 反转类型「${pick(COMPOSE_TWISTS)}」`,
+    avoid: [...recent, ...builtin]
+  };
+}
+
 export function createSoupGame(
   setup: SoupSetupSettings,
-  seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0
+  seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0,
+  history: SoupPuzzleHistoryEntry[] = []
 ): SoupGameSession {
   const random = seededRandom(seed);
   const detectiveCount = setup.detectiveCount;
@@ -45,7 +75,19 @@ export function createSoupGame(
   }
 
   let puzzle: SoupPuzzle;
-  if (setup.puzzleId === 'custom' && setup.customSurface?.trim() && setup.customTruth?.trim()) {
+  let composeBrief: SoupComposeBrief | undefined;
+  if (setup.puzzleId === 'ai_host') {
+    composeBrief = buildSoupComposeBrief(setup, history, seed);
+    puzzle = {
+      id: 'ai-host',
+      title: 'AI 现场出题',
+      difficulty: composeBrief.difficulty,
+      surface: '',
+      truth: '',
+      keyClues: [],
+      aiGenerated: true
+    };
+  } else if (setup.puzzleId === 'custom' && setup.customSurface?.trim() && setup.customTruth?.trim()) {
     puzzle = {
       id: 'custom',
       title: '自定义海龟汤',
@@ -56,7 +98,7 @@ export function createSoupGame(
     };
   } else {
     const exact = BUILTIN_SOUP_PUZZLES.find((item) => item.id === setup.puzzleId);
-    puzzle = structuredClone(exact ?? BUILTIN_SOUP_PUZZLES[Math.floor(random() * BUILTIN_SOUP_PUZZLES.length)]);
+    puzzle = structuredClone(exact ?? RANDOM_SOUP_PUZZLES[Math.floor(random() * RANDOM_SOUP_PUZZLES.length)]);
   }
 
   const humanSeat = setup.includeHuman
@@ -99,6 +141,7 @@ export function createSoupGame(
     phaseId: soupId('soup-phase'),
     seed,
     puzzle,
+    composeBrief,
     participants,
     events: [],
     bindings: {},
@@ -184,6 +227,62 @@ function escapeSoupText(text: string): string {
   return text
     .replace(/\[\[(?:VERDICT|ACTION)[^\]]*\]\]/gi, (token) => token.replaceAll('[', '［').replaceAll(']', '］'))
     .replace(/\[(SOUP RULES|PUZZLE SURFACE|SECRET TRUTH|QA TIMELINE|CURRENT TURN|FORMAT REPAIR)([^\]]*)\]/gi, '［$1$2］');
+}
+
+export function buildSoupComposePrompt(game: SoupGameSession, correction?: string): string {
+  const brief = game.composeBrief;
+  const difficulty = brief?.difficulty ?? 'medium';
+  const avoid = (brief?.avoid ?? []).slice(0, 60).map((line, index) => `${index + 1}. ${escapeSoupText(line)}`).join('\n');
+  return [
+    '[SOUP RULES - 你是海龟汤主持人（汤主），本局开始前请先为大家原创一道全新的海龟汤]',
+    '你要同时设计「汤面」（公开给侦探的谜面）和「汤底」（只有你知道的完整真相）。之后你会作为汤主，对照你自己写的汤底回答侦探的提问，所以请把故事设计得逻辑严密、没有漏洞。',
+    '',
+    '[设计要求]',
+    `- 难度：${COMPOSE_DIFFICULTY_GUIDE[difficulty]}`,
+    brief?.theme ? `- 题材偏好：${escapeSoupText(brief.theme)}` : '- 题材偏好：不限，温情、悬疑、荒诞、脑洞皆可，避免过度血腥猎奇。',
+    brief?.seeds ? `- 创意种子（仅作灵感，可自由取舍或改编）：${escapeSoupText(brief.seeds)}` : null,
+    '- 必须是原创故事：不得使用任何流传已久的经典海龟汤（例如：海龟汤原题、救生艇/热气球抽签、哑巴买针、隧道里的盲人手术、灯塔熄灯、酒吧里打嗝要水等），也不要对它们换皮改编。',
+    '- 汤面 1–3 句，只描述一个反常的结果或场景，不得透露汤底里的关键信息，也不要把答案藏在措辞里。',
+    '- 汤底是完整的因果链（80–300 字），能被「是 / 不是 / 是也不是 / 无关」逐步推理出来，不需要超自然设定或冷门专业知识。',
+    '- 核心要素 3–5 条，是侦探必须说中才算「破案」的关键点。',
+    avoid ? `\n[玩家已经玩过 / 禁止重复的题目（不要出同样或相似的故事）]\n${avoid}` : null,
+    '',
+    '[输出格式 - 严格遵守]',
+    '只输出下面四个标签，标签外的任何文字都会被丢弃。汤底只允许出现在 TRUTH 标签里。',
+    '[[TITLE: 题目名，12 字以内，不剧透]]',
+    '[[SURFACE: 汤面内容]]',
+    '[[TRUTH: 汤底完整真相]]',
+    '[[KEYS: 核心要素1 | 核心要素2 | 核心要素3]]',
+    correction ? `\n[FORMAT REPAIR]\n上一次的回复无法使用：${escapeSoupText(correction)}。请重新完整输出四个标签。` : null
+  ].filter((line): line is string => line !== null).join('\n').trim();
+}
+
+export type SoupComposeResult =
+  | { ok: true; title: string; surface: string; truth: string; keyClues: string[] }
+  | { ok: false; error: string };
+
+function readComposeTag(text: string, tag: string): string {
+  const match = new RegExp(`\\[\\[\\s*${tag}\\s*[:：]\\s*([\\s\\S]*?)\\s*\\]\\]`, 'i').exec(text);
+  return match ? match[1].trim() : '';
+}
+
+export function parseSoupComposeReply(text: string): SoupComposeResult {
+  const surface = readComposeTag(text, 'SURFACE');
+  const truth = readComposeTag(text, 'TRUTH');
+  if (!surface) return { ok: false, error: '缺少 [[SURFACE: …]] 汤面标签' };
+  if (!truth) return { ok: false, error: '缺少 [[TRUTH: …]] 汤底标签' };
+  if (surface.length < 8) return { ok: false, error: '汤面过短' };
+  if (surface.length > 600) return { ok: false, error: '汤面过长，请控制在 3 句以内' };
+  if (truth.length < 30) return { ok: false, error: '汤底过短，需要写出完整因果链' };
+  if (truth.length > 2500) return { ok: false, error: '汤底过长' };
+  if (surface.replace(/\s+/g, '') === truth.replace(/\s+/g, '')) return { ok: false, error: '汤面与汤底不能相同' };
+  const title = readComposeTag(text, 'TITLE').replace(/[《》\n]/g, '').slice(0, 20) || '无名之汤';
+  const keyClues = readComposeTag(text, 'KEYS')
+    .split(/[|｜；;\n]+/)
+    .map((item) => item.replace(/^\s*(?:\d+[.、)]|[-*])\s*/, '').trim())
+    .filter(Boolean)
+    .slice(0, 6);
+  return { ok: true, title, surface, truth, keyClues };
 }
 
 export function buildSoupDetectivePrompt(game: SoupGameSession, seat: number, finalAttempt = false): string {
